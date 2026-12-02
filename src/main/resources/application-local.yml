@@ -8,3 +8,6 @@ spring:
 emall:
   jwt-secret: "sanhuan-emall-phase0-jwt-secret-key"
   deepseek-api-key: "sk-9deb53b146f54adb9922d0afd5499cec"
+  qdrant-url: "http://218.60.95.37:6333"
+  qdrant-api-key: "bdd44bac87364a651991101d24ca77dd0446700f6bad323a"
+  ollama-url: "http://218.60.95.37:11434"

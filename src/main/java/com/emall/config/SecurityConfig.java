@@ -1,6 +1,7 @@
 package com.emall.config;
 
 import com.emall.auth.BearerFilter;
+import com.emall.mini.auth.MemberAuthFilter;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -21,15 +22,27 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 public class SecurityConfig {
 
     @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity http, BearerFilter bearerFilter) throws Exception {
+    public SecurityFilterChain securityFilterChain(
+            HttpSecurity http,
+            BearerFilter bearerFilter,
+            MemberAuthFilter memberAuthFilter
+    ) throws Exception {
         http.csrf(AbstractHttpConfigurer::disable)
                 .httpBasic(AbstractHttpConfigurer::disable)
                 .formLogin(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .cors(cors -> cors.configurationSource(corsConfigurationSource()))
                 .authorizeHttpRequests(auth -> auth.anyRequest().permitAll())
+                .addFilterBefore(memberAuthFilter, UsernamePasswordAuthenticationFilter.class)
                 .addFilterBefore(bearerFilter, UsernamePasswordAuthenticationFilter.class);
         return http.build();
+    }
+
+    @Bean
+    public FilterRegistrationBean<MemberAuthFilter> memberAuthRegistration(MemberAuthFilter memberAuthFilter) {
+        FilterRegistrationBean<MemberAuthFilter> registration = new FilterRegistrationBean<>(memberAuthFilter);
+        registration.setEnabled(false);
+        return registration;
     }
 
     @Bean

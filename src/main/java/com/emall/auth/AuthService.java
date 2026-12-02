@@ -35,7 +35,6 @@ public class AuthService {
 
     public Map<String, String> login(ClientKind client, String username, String password, String mobile) {
         Session draft = switch (client) {
-            case C -> loginMember(mobile);
             case MER, MERCHANT -> loginPassword(client, "merchant_account", username, password, true);
             case PICKUP -> loginPassword(client, "pickup_point_account", username, password, false);
             case PLATFORM -> loginPassword(client, "platform_account", username, password, true);
@@ -110,55 +109,6 @@ public class AuthService {
         }
         jdbc.update("UPDATE " + table + " SET last_login_at = NOW() WHERE id = ?", account.id());
         return new Session("", account.id(), account.username(), account.realName(), blank(account.avatar()), client);
-    }
-
-    private Session loginMember(String mobile) {
-        if (mobile == null || !mobile.matches("1\\d{10}")) {
-            throw new ApiException(400, "请填写11位手机号");
-        }
-        if (!"13800000000".equals(mobile)) {
-            throw new ApiException(403, "这一阶段只开放演示手机号 13800000000");
-        }
-        List<AccountRow> rows = jdbc.query(
-                "SELECT id, mobile, nickname, avatar_url, status FROM member_account WHERE mobile = ?",
-                (rs, rowNum) -> new AccountRow(
-                        rs.getLong("id"),
-                        rs.getString("mobile"),
-                        "",
-                        rs.getString("nickname"),
-                        rs.getString("avatar_url"),
-                        rs.getString("status")
-                ),
-                mobile
-        );
-        AccountRow account;
-        if (rows.isEmpty()) {
-            jdbc.update(
-                    "INSERT INTO member_account (member_no, mobile, nickname, member_level, status) VALUES (?, ?, ?, '普通会员', 'ENABLED')",
-                    "MB13800000000",
-                    mobile,
-                    "演示会员"
-            );
-            account = jdbc.queryForObject(
-                    "SELECT id, mobile, nickname, avatar_url, status FROM member_account WHERE mobile = ?",
-                    (rs, rowNum) -> new AccountRow(
-                            rs.getLong("id"),
-                            rs.getString("mobile"),
-                            "",
-                            rs.getString("nickname"),
-                            rs.getString("avatar_url"),
-                            rs.getString("status")
-                    ),
-                    mobile
-            );
-        } else {
-            account = rows.get(0);
-        }
-        if (account == null || !"ENABLED".equals(account.status())) {
-            throw new ApiException(403, "账号已停用");
-        }
-        jdbc.update("UPDATE member_account SET last_login_at = NOW() WHERE id = ?", account.id());
-        return new Session("", account.id(), account.username(), account.realName(), blank(account.avatar()), ClientKind.C);
     }
 
     private static String blank(String value) {

@@ -1,7 +1,6 @@
 package com.emall.api;
 
 public enum ClientKind {
-    C("c"),
     MER("mer"),
     PICKUP("pickup"),
     PLATFORM("platform"),

@@ -25,12 +25,12 @@ public class SchemaPatch implements ApplicationRunner {
         addColumn(
                 "point_ledger",
                 "point_bucket",
-                "ALTER TABLE point_ledger ADD COLUMN point_bucket VARCHAR(20) NOT NULL DEFAULT 'BEHAVIOR' COMMENT 'WELFARE福利/BEHAVIOR行为' AFTER change_type"
+                "ALTER TABLE point_ledger ADD COLUMN point_bucket VARCHAR(20) NOT NULL DEFAULT 'BEHAVIOR' COMMENT 'CONSUMPTION消费/CATEGORY品类加码/BEHAVIOR行为' AFTER change_type"
         );
         addColumn(
                 "point_ledger",
                 "expire_at",
-                "ALTER TABLE point_ledger ADD COLUMN expire_at DATETIME NULL COMMENT '福利积分到期时间，行为积分可空' AFTER points_after"
+                "ALTER TABLE point_ledger ADD COLUMN expire_at DATETIME NULL COMMENT '获得积分一年后到期，扣减流水为空' AFTER points_after"
         );
         addColumn(
                 "sales_order",
@@ -41,12 +41,6 @@ public class SchemaPatch implements ApplicationRunner {
                 "sales_order",
                 "coupon_amount",
                 "ALTER TABLE sales_order ADD COLUMN coupon_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00 COMMENT '优惠券金额' AFTER full_reduction_amount"
-        );
-        jdbc.update(
-                "ALTER TABLE sales_order MODIFY discount_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00 COMMENT '满减加优惠券，保留给旧查询'"
-        );
-        jdbc.update(
-                "ALTER TABLE point_ledger MODIFY change_type VARCHAR(30) NOT NULL COMMENT 'SIGNIN/ORDER_GAIN/ORDER_USE/EXCHANGE/ADJUST/WELFARE_GRANT/REVIEW/REFUND'"
         );
         addColumn(
                 "product_spu",

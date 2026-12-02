@@ -73,6 +73,12 @@ public class CatalogController {
         return ApiResponse.ok(catalog.categories(false));
     }
 
+    @GetMapping("/api/merchant/reviews")
+    public ApiResponse<List<Map<String, Object>>> merchantReviews(HttpServletRequest request) {
+        long shopId = catalog.merchantShopId(session(request).accountId());
+        return ApiResponse.ok(catalog.merchantReviews(shopId));
+    }
+
     @GetMapping("/api/merchant/products")
     public ApiResponse<List<Map<String, Object>>> merchantProducts(HttpServletRequest request) {
         long shopId = catalog.merchantShopId(session(request).accountId());
@@ -103,29 +109,6 @@ public class CatalogController {
     public ApiResponse<Void> submit(HttpServletRequest request, @PathVariable long id) {
         catalog.submit(session(request), id);
         return ApiResponse.ok(null);
-    }
-
-    @GetMapping("/api/c/categories")
-    public ApiResponse<List<Map<String, Object>>> consumerCategories() {
-        return ApiResponse.ok(catalog.categories(true));
-    }
-
-    @GetMapping("/api/c/products")
-    public ApiResponse<List<Map<String, Object>>> consumerProducts(
-            @RequestParam(required = false) Long categoryId,
-            @RequestParam(required = false) String keyword
-    ) {
-        return ApiResponse.ok(catalog.shelf(categoryId, keyword));
-    }
-
-    @GetMapping("/api/c/products/{id}")
-    public ApiResponse<Map<String, Object>> consumerProduct(HttpServletRequest request, @PathVariable long id) {
-        return ApiResponse.ok(catalog.consumerProduct(id, session(request).accountId()));
-    }
-
-    @PostMapping("/api/c/products/{id}/favorite")
-    public ApiResponse<Map<String, Object>> favorite(HttpServletRequest request, @PathVariable long id) {
-        return ApiResponse.ok(catalog.toggleFavorite(session(request).accountId(), id));
     }
 
     private static Session session(HttpServletRequest request) {

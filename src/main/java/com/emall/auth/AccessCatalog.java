@@ -77,7 +77,11 @@ public final class AccessCatalog {
             new Prefix("/products", "audits"),
             new Prefix("/activities", "campaigns"),
             new Prefix("/after-sales", "aftersales"),
-            new Prefix("/settlements", "finance")
+            new Prefix("/settlements", "finance"),
+            new Prefix("/members", "members"),
+            new Prefix("/contents", "rules"),
+            new Prefix("/reviews", "audits"),
+            new Prefix("/tickets", "service")
     );
 
     private static final List<Prefix> MERCHANT_API = List.of(

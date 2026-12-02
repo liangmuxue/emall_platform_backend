@@ -22,8 +22,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class AfterSaleService {
 
-    private static final Set<String> REFUNDABLE = Set.of("PAID", "PREPARING", "READY_PICKUP", "PICKED_UP", "COMPLETED");
-    private static final Set<String> PICKED = Set.of("PICKED_UP", "COMPLETED");
+    private static final Set<String> REFUNDABLE = Set.of("WAIT_SHIP", "SHIPPING", "WAIT_RECEIVE", "COMPLETED");
+    private static final Set<String> PICKED = Set.of("WAIT_RECEIVE", "COMPLETED");
     private static final Set<String> REASONS = Set.of("NOT_WANTED", "QUALITY", "MISSING", "OTHER");
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
@@ -35,98 +35,6 @@ public class AfterSaleService {
         this.jdbc = jdbc;
         this.catalog = catalog;
         this.marketing = marketing;
-    }
-
-    public Map<String, Object> memberBoard(long memberId, long orderId) {
-        OrderRow order = orderOf(memberId, orderId);
-        Map<String, Object> board = new LinkedHashMap<>();
-        board.put("canApply", canApply(order));
-        board.put("allowReturn", PICKED.contains(order.status()));
-        board.put("items", lines(order));
-        board.put("cases", cases("a.member_id = ? AND a.order_id = ?", memberId, orderId));
-        return board;
-    }
-
-    public Map<String, Object> quote(long memberId, long orderId, ApplyRequest request) {
-        OrderRow order = orderOf(memberId, orderId);
-        BigDecimal max = maxAmount(order, request.items());
-        Map<String, Object> quote = new LinkedHashMap<>();
-        quote.put("maxAmount", money(max));
-        return quote;
-    }
-
-    @Transactional
-    public Map<String, Object> apply(long memberId, long orderId, ApplyRequest request) {
-        OrderRow order = lockOrder(memberId, orderId);
-        if (!canApply(order)) {
-            throw new ApiException(400, "这个订单现在不能申请售后");
-        }
-        String type = request == null ? "" : text(request.type());
-        if (!"REFUND_ONLY".equals(type) && !"RETURN_REFUND".equals(type)) {
-            throw new ApiException(400, "请选择售后类型");
-        }
-        if ("RETURN_REFUND".equals(type) && !PICKED.contains(order.status())) {
-            throw new ApiException(400, "还没取货，只能申请仅退款");
-        }
-        String reason = request.reasonCode() == null ? "" : request.reasonCode().trim();
-        if (!REASONS.contains(reason)) {
-            throw new ApiException(400, "请选择售后原因");
-        }
-        String note = request.reasonText() == null ? "" : request.reasonText().trim();
-        if (note.length() > 200) {
-            throw new ApiException(400, "补充说明不能超过 200 字");
-        }
-        List<RefundLine> picked = selected(order, request.items());
-        BigDecimal max = cap(order, picked);
-        BigDecimal amount = request.amount() == null ? max : request.amount().setScale(2, RoundingMode.HALF_UP);
-        if (amount.signum() <= 0 || amount.compareTo(max) > 0) {
-            throw new ApiException(400, "退款金额需大于 0，且不超过 ¥" + money(max));
-        }
-        long id = insertCase(order, memberId, type, reason, note, amount);
-        split(id, picked, amount, max);
-        return detail(id, "a.member_id = ?", memberId);
-    }
-
-    @Transactional
-    public Map<String, Object> tracking(long memberId, long id, String trackingNo) {
-        CaseRow row = lockCase(id, "a.member_id = ?", memberId);
-        if (!"WAIT_RETURN".equals(row.status())) {
-            throw new ApiException(400, "当前不用填写退货单号");
-        }
-        String no = required(trackingNo, "请填写退货单号");
-        if (no.length() > 40) {
-            throw new ApiException(400, "退货单号过长");
-        }
-        jdbc.update("UPDATE after_sale SET return_tracking_no = ? WHERE id = ?", no, id);
-        return detail(id, "a.member_id = ?", memberId);
-    }
-
-    @Transactional
-    public Map<String, Object> arbitrate(long memberId, long id, String reason) {
-        CaseRow row = lockCase(id, "a.member_id = ?", memberId);
-        if (!"REJECTED".equals(row.status())) {
-            throw new ApiException(400, "商家还没拒绝，不能申请仲裁");
-        }
-        String text = required(reason, "请填写申请仲裁的原因");
-        if (text.length() > 200) {
-            throw new ApiException(400, "仲裁原因不能超过 200 字");
-        }
-        jdbc.update(
-                "UPDATE after_sale SET status = 'ARBITRATING', arbitration_reason = ? WHERE id = ?",
-                text,
-                id
-        );
-        return detail(id, "a.member_id = ?", memberId);
-    }
-
-    @Transactional
-    public Map<String, Object> cancel(long memberId, long id) {
-        CaseRow row = lockCase(id, "a.member_id = ?", memberId);
-        if (!"PENDING_MERCHANT".equals(row.status())) {
-            throw new ApiException(400, "商家已经处理，不能取消");
-        }
-        jdbc.update("UPDATE after_sale SET status = 'CLOSED' WHERE id = ?", id);
-        return detail(id, "a.member_id = ?", memberId);
     }
 
     public List<Map<String, Object>> merchantList(long accountId) {
@@ -280,6 +188,15 @@ public class AfterSaleService {
                 row.orderId()
         );
         if (left != null && left == 0) {
+            jdbc.update("UPDATE product_review SET status = 'HIDDEN' WHERE order_id = ?", row.orderId());
+            int reviewPoints = sumPoints(row.memberId(), row.orderNo(), "REVIEW");
+            if (reviewPoints > 0) {
+                int balance = lastPoints(row.memberId());
+                int clawReview = Math.min(reviewPoints, Math.max(balance, 0));
+                if (clawReview > 0) {
+                    writePoints(row.memberId(), -clawReview, balance - clawReview, "BEHAVIOR", row.orderNo(), "整单退款扣回评价积分");
+                }
+            }
             jdbc.update(
                     "UPDATE sales_order SET order_status = 'REFUNDED' WHERE id = ? AND order_status <> 'REFUNDED'",
                     row.orderId()
@@ -332,12 +249,12 @@ public class AfterSaleService {
         int after = lastPoints(row.memberId());
         if (back > 0) {
             after += back;
-            writePoints(row.memberId(), back, after, row.orderNo(), "退回抵现积分");
+            writePoints(row.memberId(), back, after, "BEHAVIOR", row.orderNo(), "退回抵现积分");
         }
         int take = Math.min(claw, Math.max(after, 0));
         if (take > 0) {
             after -= take;
-            writePoints(row.memberId(), -take, after, row.orderNo(), "退款扣回消费积分");
+            writePoints(row.memberId(), -take, after, "CONSUMPTION", row.orderNo(), "退款扣回消费积分");
         }
     }
 
@@ -367,12 +284,12 @@ public class AfterSaleService {
         return last.isEmpty() ? 0 : last.get(0);
     }
 
-    private void writePoints(long memberId, int change, int after, String orderNo, String remark) {
+    private void writePoints(long memberId, int change, int after, String bucket, String orderNo, String remark) {
         jdbc.update("""
                 INSERT INTO point_ledger
                 (ledger_no, member_id, change_type, change_points, point_bucket, points_after, related_no, remark)
-                VALUES (?, ?, 'REFUND', ?, 'BEHAVIOR', ?, ?, ?)
-                """, nextNo("PT"), memberId, change, after, orderNo, remark);
+                VALUES (?, ?, 'REFUND', ?, ?, ?, ?, ?)
+                """, nextNo("PT"), memberId, change, bucket, after, orderNo, remark);
     }
 
     private long insertCase(OrderRow order, long memberId, String type, String reason, String note, BigDecimal amount) {
@@ -802,10 +719,9 @@ public class AfterSaleService {
         private static String name(String status) {
             return switch (status == null ? "" : status) {
                 case "PENDING_PAY" -> "待付款";
-                case "PAID" -> "待备货";
-                case "PREPARING" -> "备货中";
-                case "READY_PICKUP" -> "待自提";
-                case "PICKED_UP" -> "已自提";
+                case "WAIT_SHIP" -> "待发货";
+                case "SHIPPING" -> "配送中";
+                case "WAIT_RECEIVE" -> "待收货";
                 case "COMPLETED" -> "已完成";
                 case "CANCELLED" -> "已关闭";
                 case "REFUNDED" -> "已退款";

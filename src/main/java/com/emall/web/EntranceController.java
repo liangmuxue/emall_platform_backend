@@ -21,7 +21,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
-@RequestMapping("/api/{client}")
+@RequestMapping("/api/{client:platform|merchant|mer|pickup}")
 public class EntranceController {
 
     private final AuthService authService;

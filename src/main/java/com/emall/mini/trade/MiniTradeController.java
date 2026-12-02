@@ -1,0 +1,291 @@
+package com.emall.mini.trade;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import com.emall.api.ApiException;
+import com.emall.api.ApiResponse;
+import com.emall.mini.auth.MemberContext;
+import com.emall.mini.catalog.MiniCatalogService;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+public class MiniTradeController {
+
+    private final MiniCartService cart;
+    private final MiniCatalogService catalog;
+    private final MiniPointsService points;
+    private final JdbcTemplate jdbc;
+
+    public MiniTradeController(
+            MiniCartService cart,
+            MiniCatalogService catalog,
+            MiniPointsService points,
+            JdbcTemplate jdbc
+    ) {
+        this.cart = cart;
+        this.catalog = catalog;
+        this.points = points;
+        this.jdbc = jdbc;
+    }
+
+    @GetMapping("/api/c/cart")
+    public ApiResponse<Map<String, Object>> view() {
+        return ApiResponse.ok(cart.cart(MemberContext.id()));
+    }
+
+    @PostMapping("/api/c/cart/items")
+    public ApiResponse<Map<String, Object>> add(@RequestBody CartBody body) {
+        if (body == null || body.skuId() == null) {
+            throw new ApiException(400, "请选择商品");
+        }
+        int quantity = body.quantity() == null ? 1 : body.quantity();
+        return ApiResponse.ok(cart.add(MemberContext.id(), body.skuId(), quantity));
+    }
+
+    @PutMapping("/api/c/cart/items/{id}")
+    public ApiResponse<Map<String, Object>> update(@PathVariable long id, @RequestBody CartBody body) {
+        int quantity = body == null || body.quantity() == null ? 1 : body.quantity();
+        return ApiResponse.ok(cart.update(MemberContext.id(), id, quantity));
+    }
+
+    @GetMapping("/api/c/orders")
+    public ApiResponse<List<Map<String, Object>>> orders() {
+        return ApiResponse.ok(jdbc.query("""
+                SELECT o.id, o.order_no, o.order_status, o.payable_amount, o.fulfillment_mode, o.pickup_code, o.created_at,
+                       (SELECT product_name_snapshot FROM sales_order_item WHERE order_id = o.id ORDER BY id LIMIT 1) product_name,
+                       (SELECT SUM(quantity) FROM sales_order_item WHERE order_id = o.id) quantity
+                FROM sales_order o
+                WHERE o.member_id = ?
+                ORDER BY o.id DESC
+                """, (rs, row) -> {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", rs.getLong("id"));
+            item.put("orderNo", rs.getString("order_no"));
+            item.put("status", rs.getString("order_status"));
+            item.put("statusName", statusName(rs.getString("order_status")));
+            item.put("amount", rs.getBigDecimal("payable_amount"));
+            item.put("productName", rs.getString("product_name"));
+            item.put("quantity", rs.getInt("quantity"));
+            item.put("fulfillmentMode", rs.getString("fulfillment_mode"));
+            item.put("pickupCode", rs.getString("pickup_code") == null ? "" : rs.getString("pickup_code"));
+            item.put("createdAt", String.valueOf(rs.getTimestamp("created_at")).substring(0, 16));
+            return item;
+        }, MemberContext.id()));
+    }
+
+    @PostMapping("/api/c/orders")
+    @Transactional
+    public ApiResponse<Map<String, Object>> place() {
+        long memberId = MemberContext.id();
+        Map<String, Object> current = cart.cart(memberId);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> items = ((List<Map<String, Object>>) current.get("items")).stream()
+                .filter(item -> Boolean.TRUE.equals(item.get("selected")))
+                .toList();
+        if (items.isEmpty()) {
+            throw new ApiException(400, "请先选择商品");
+        }
+        Map<String, Object> address = address(memberId);
+        BigDecimal goods = ((BigDecimal) current.get("total")).setScale(2, RoundingMode.HALF_UP);
+        long shopId = shopOf(items.get(0));
+        String orderNo = "YJ" + System.currentTimeMillis();
+        String consignee = "{\"name\":\"" + json(address.get("name")) + "\",\"mobile\":\"" + json(address.get("mobile"))
+                + "\",\"address\":\"" + json(address.get("address")) + "\"}";
+        GeneratedKeyHolder keys = new GeneratedKeyHolder();
+        jdbc.update(connection -> {
+            var statement = connection.prepareStatement("""
+                    INSERT INTO sales_order
+                    (order_no, member_id, shop_id, fulfillment_mode, consignee_snapshot_json,
+                     goods_amount, payable_amount, order_status, payment_status)
+                    VALUES (?, ?, ?, 'EXPRESS', ?, ?, ?, 'PENDING_PAY', 'UNPAID')
+                    """, new String[]{"id"});
+            statement.setString(1, orderNo);
+            statement.setLong(2, memberId);
+            statement.setLong(3, shopId);
+            statement.setString(4, consignee);
+            statement.setBigDecimal(5, goods);
+            statement.setBigDecimal(6, goods);
+            return statement;
+        }, keys);
+        Number key = keys.getKey();
+        if (key == null) {
+            throw new ApiException(500, "订单创建失败");
+        }
+        long orderId = key.longValue();
+        for (Map<String, Object> item : items) {
+            Map<String, Object> sku = catalog.pricedSku(((Number) item.get("skuId")).longValue());
+            if (((Number) sku.get("shopId")).longValue() != shopId) {
+                throw new ApiException(400, "请按店铺分开结算");
+            }
+            int quantity = ((Number) item.get("quantity")).intValue();
+            BigDecimal price = ((BigDecimal) sku.get("price")).setScale(2, RoundingMode.HALF_UP);
+            jdbc.update("""
+                    INSERT INTO sales_order_item
+                    (order_id, spu_id, sku_id, product_name_snapshot, spec_snapshot_json, unit_name_snapshot,
+                     sale_price, quantity, item_amount, in_points_zone)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, orderId, ((Number) sku.get("id")).longValue(), ((Number) sku.get("skuId")).longValue(),
+                    sku.get("name"), "{\"name\":\"" + json(sku.get("skuName")) + "\"}", sku.get("unitName"),
+                    price, quantity, price.multiply(BigDecimal.valueOf(quantity)),
+                    sku.get("pointsZone") == null || String.valueOf(sku.get("pointsZone")).isBlank() ? 0 : 1);
+            jdbc.update("""
+                    DELETE i FROM shopping_cart_item i
+                    JOIN shopping_cart c ON c.id = i.cart_id
+                    WHERE i.id = ? AND c.member_id = ?
+                    """, ((Number) item.get("id")).longValue(), memberId);
+        }
+        jdbc.update("""
+                INSERT INTO order_status_log
+                (order_id, to_status, action, remark, operator_type, member_operator_id)
+                VALUES (?, 'PENDING_PAY', 'CREATE', '会员提交订单', 'MEMBER', ?)
+                """, orderId, memberId);
+        return ApiResponse.ok(Map.of("id", orderId, "orderNo", orderNo, "amount", goods));
+    }
+
+    @PostMapping("/api/c/orders/{id}/pay")
+    @Transactional
+    public ApiResponse<Map<String, Object>> pay(@PathVariable long id) {
+        long memberId = MemberContext.id();
+        List<Map<String, Object>> found = jdbc.query("""
+                SELECT order_no, payable_amount, order_status FROM sales_order
+                WHERE id = ? AND member_id = ? FOR UPDATE
+                """, (rs, row) -> Map.of(
+                "orderNo", rs.getString("order_no"),
+                "amount", rs.getBigDecimal("payable_amount"),
+                "status", rs.getString("order_status")
+        ), id, memberId);
+        if (found.isEmpty()) {
+            throw new ApiException(404, "订单不存在");
+        }
+        if (!"PENDING_PAY".equals(found.get(0).get("status"))) {
+            throw new ApiException(400, "这笔订单不用再支付");
+        }
+        List<Map<String, Object>> lines = jdbc.query(
+                "SELECT sku_id, quantity FROM sales_order_item WHERE order_id = ?",
+                (rs, row) -> Map.of("skuId", rs.getLong("sku_id"), "quantity", rs.getInt("quantity")),
+                id
+        );
+        for (Map<String, Object> line : lines) {
+            int updated = jdbc.update(
+                    "UPDATE inventory_stock SET available_qty = available_qty - ? WHERE sku_id = ? AND available_qty >= ?",
+                    line.get("quantity"),
+                    line.get("skuId"),
+                    line.get("quantity")
+            );
+            if (updated == 0) {
+                throw new ApiException(400, "库存不足");
+            }
+        }
+        jdbc.update("""
+                UPDATE sales_order
+                SET order_status = 'WAIT_SHIP', payment_status = 'PAID', paid_amount = payable_amount, paid_at = NOW()
+                WHERE id = ?
+                """, id);
+        jdbc.update("""
+                INSERT INTO payment_record
+                (payment_no, member_id, order_id, trade_type, pay_channel, amount, status, paid_at)
+                VALUES (?, ?, ?, 'ORDER_PAY', 'WECHAT', ?, 'SUCCESS', NOW())
+                """, "PAY" + System.currentTimeMillis(), memberId, id, found.get(0).get("amount"));
+        jdbc.update("""
+                INSERT INTO order_status_log
+                (order_id, from_status, to_status, action, remark, operator_type, member_operator_id)
+                VALUES (?, 'PENDING_PAY', 'WAIT_SHIP', 'PAY', '微信支付成功', 'MEMBER', ?)
+                """, id, memberId);
+        return ApiResponse.ok(Map.of("id", id, "status", "WAIT_SHIP", "statusName", "待发货"));
+    }
+
+    @PostMapping("/api/c/orders/{id}/receive")
+    @Transactional
+    public ApiResponse<Map<String, Object>> receive(@PathVariable long id) {
+        long memberId = MemberContext.id();
+        List<Map<String, Object>> found = jdbc.query("""
+                SELECT order_no, payable_amount, order_status, fulfillment_mode
+                FROM sales_order
+                WHERE id = ? AND member_id = ?
+                FOR UPDATE
+                """, (rs, row) -> Map.of(
+                "orderNo", rs.getString("order_no"),
+                "amount", rs.getBigDecimal("payable_amount"),
+                "status", rs.getString("order_status"),
+                "mode", rs.getString("fulfillment_mode")
+        ), id, memberId);
+        if (found.isEmpty()) {
+            throw new ApiException(404, "订单不存在");
+        }
+        Map<String, Object> order = found.get(0);
+        if (!"EXPRESS".equals(order.get("mode"))) {
+            throw new ApiException(400, "自提订单请到自提点核销");
+        }
+        if (!"WAIT_RECEIVE".equals(order.get("status"))) {
+            throw new ApiException(400, "当前订单还不能确认收货");
+        }
+        jdbc.update("""
+                UPDATE sales_order SET order_status = 'COMPLETED', completed_at = NOW() WHERE id = ?
+                """, id);
+        points.grantCompleted(memberId, id, String.valueOf(order.get("orderNo")), (BigDecimal) order.get("amount"));
+        jdbc.update("""
+                INSERT INTO order_status_log
+                (order_id, from_status, to_status, action, remark, operator_type, member_operator_id)
+                VALUES (?, 'WAIT_RECEIVE', 'COMPLETED', 'RECEIVE', '会员确认收货', 'MEMBER', ?)
+                """, id, memberId);
+        return ApiResponse.ok(Map.of("id", id, "status", "COMPLETED", "statusName", "已完成"));
+    }
+
+    private long shopOf(Map<String, Object> item) {
+        Map<String, Object> sku = catalog.pricedSku(((Number) item.get("skuId")).longValue());
+        return ((Number) sku.get("shopId")).longValue();
+    }
+
+    private Map<String, Object> address(long memberId) {
+        List<Map<String, Object>> rows = jdbc.query("""
+                SELECT receiver_name, receiver_mobile, province, city, district, detail_address
+                FROM member_address
+                WHERE member_id = ? AND status = 'ENABLED'
+                ORDER BY is_default DESC, id
+                LIMIT 1
+                """, (rs, row) -> {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("name", rs.getString("receiver_name"));
+            item.put("mobile", rs.getString("receiver_mobile"));
+            item.put("address", rs.getString("province") + rs.getString("city") + rs.getString("district") + rs.getString("detail_address"));
+            return item;
+        }, memberId);
+        if (rows.isEmpty()) {
+            throw new ApiException(400, "请先添加收货地址");
+        }
+        return rows.get(0);
+    }
+
+    private static String json(Object value) {
+        return String.valueOf(value == null ? "" : value).replace("\\", "\\\\").replace("\"", "\\\"");
+    }
+
+    private static String statusName(String status) {
+        return switch (status == null ? "" : status) {
+            case "PENDING_PAY" -> "待付款";
+            case "WAIT_SHIP" -> "待发货";
+            case "SHIPPING" -> "配送中";
+            case "WAIT_RECEIVE" -> "待收货";
+            case "COMPLETED" -> "已完成";
+            case "CANCELLED" -> "已关闭";
+            case "REFUNDING" -> "退款中";
+            case "REFUNDED" -> "已退款";
+            default -> status;
+        };
+    }
+
+    public record CartBody(Long skuId, Integer quantity) {
+    }
+}

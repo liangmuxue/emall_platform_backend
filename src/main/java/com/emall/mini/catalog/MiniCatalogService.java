@@ -1,0 +1,312 @@
+package com.emall.mini.catalog;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import com.emall.api.ApiException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+
+@Service
+public class MiniCatalogService {
+
+    private final JdbcTemplate jdbc;
+
+    public MiniCatalogService(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    public List<Map<String, Object>> products(String tab) {
+        List<Map<String, Object>> all = loadOnSale();
+        if (tab == null || tab.isBlank() || "all".equals(tab)) {
+            return all;
+        }
+        return all.stream().filter(item -> matches(item, tab)).toList();
+    }
+
+    public List<Map<String, Object>> featured() {
+        return loadOnSale().stream()
+                .filter(item -> truth(item, "isNew") || truth(item, "isHot"))
+                .toList();
+    }
+
+    public List<Map<String, Object>> recommended() {
+        return loadOnSale().stream().filter(item -> truth(item, "isHomeRecommend")).toList();
+    }
+
+    public List<Map<String, Object>> hot() {
+        List<Long> ranked = jdbc.query("""
+                SELECT i.spu_id
+                FROM sales_order_item i
+                JOIN sales_order o ON o.id = i.order_id
+                WHERE o.order_status = 'COMPLETED'
+                  AND o.completed_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)
+                GROUP BY i.spu_id
+                ORDER BY SUM(i.quantity - i.refund_qty) DESC
+                LIMIT 3
+                """, (rs, row) -> rs.getLong("spu_id"));
+        Map<Long, Map<String, Object>> byId = new LinkedHashMap<>();
+        for (Map<String, Object> item : loadOnSale()) {
+            byId.put(((Number) item.get("id")).longValue(), item);
+        }
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (Long id : ranked) {
+            if (byId.containsKey(id)) {
+                result.add(byId.get(id));
+            }
+        }
+        if (result.isEmpty()) {
+            return loadOnSale().stream().filter(item -> truth(item, "isHot")).limit(3).toList();
+        }
+        return result;
+    }
+
+    public Map<String, Object> product(long id) {
+        List<Map<String, Object>> found = jdbc.query("""
+                SELECT s.id, s.product_name, s.subtitle, s.detail_html, s.service_json, s.points_zone,
+                       s.is_new, s.is_hot, s.sold_count + s.fake_sold_count sold_count,
+                       c.category_name, shop.shop_name, shop.address, shop.cutoff_time
+                FROM product_spu s
+                JOIN product_category c ON c.id = s.category_id
+                JOIN shop ON shop.id = s.shop_id
+                WHERE s.id = ? AND s.sales_status = 'ON_SALE'
+                """, (rs, row) -> {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", rs.getLong("id"));
+            item.put("name", rs.getString("product_name"));
+            item.put("note", blank(rs.getString("subtitle")));
+            item.put("detail", plain(rs.getString("detail_html")));
+            item.put("services", services(rs.getString("service_json")));
+            item.put("pointsZone", blank(rs.getString("points_zone")));
+            item.put("isNew", rs.getInt("is_new") == 1);
+            item.put("isHot", rs.getInt("is_hot") == 1);
+            item.put("soldCount", rs.getInt("sold_count"));
+            item.put("categoryName", rs.getString("category_name"));
+            item.put("shopName", rs.getString("shop_name"));
+            item.put("shopAddress", blank(rs.getString("address")));
+            String cutoff = rs.getString("cutoff_time");
+            item.put("cutoff", cutoff == null || cutoff.length() < 5 ? "" : cutoff.substring(0, 5));
+            return item;
+        }, id);
+        if (found.isEmpty()) {
+            throw new ApiException(404, "商品不存在");
+        }
+        Map<String, Object> item = found.get(0);
+        List<Map<String, Object>> skus = skus(id);
+        if (skus.isEmpty()) {
+            throw new ApiException(404, "商品不存在");
+        }
+        item.put("skus", skus);
+        item.put("price", skus.get(0).get("price"));
+        item.put("marketPrice", skus.get(0).get("marketPrice"));
+        item.put("skuId", skus.get(0).get("id"));
+        item.put("reviews", reviews(id));
+        return item;
+    }
+
+    public Map<String, Object> pricedSku(long skuId) {
+        List<Map<String, Object>> rows = jdbc.query("""
+                SELECT k.id, k.spu_id, k.sku_name, k.unit_name, k.sale_price, k.market_price, k.member_price,
+                       s.product_name, s.subtitle, s.points_zone, s.shop_id, s.sales_status,
+                       IFNULL(st.available_qty, 0) stock,
+                       (SELECT COUNT(*) FROM product_sku child WHERE child.parent_sku_id = k.id) child_count
+                FROM product_sku k
+                JOIN product_spu s ON s.id = k.spu_id
+                LEFT JOIN inventory_stock st ON st.sku_id = k.id
+                WHERE k.id = ? AND k.status = 'ENABLED'
+                """, (rs, row) -> {
+            if (!"ON_SALE".equals(rs.getString("sales_status")) || rs.getInt("child_count") > 0 || rs.getBigDecimal("sale_price") == null) {
+                return null;
+            }
+            Map<String, Object> item = card(
+                    rs.getLong("spu_id"),
+                    rs.getString("product_name"),
+                    rs.getString("subtitle"),
+                    "",
+                    "",
+                    rs.getString("points_zone"),
+                    false,
+                    false,
+                    false,
+                    0,
+                    rs.getLong("id"),
+                    rs.getBigDecimal("sale_price"),
+                    rs.getBigDecimal("market_price"),
+                    rs.getBigDecimal("member_price")
+            );
+            item.put("skuName", rs.getString("sku_name"));
+            item.put("unitName", blank(rs.getString("unit_name")).isEmpty() ? "件" : rs.getString("unit_name"));
+            item.put("shopId", rs.getLong("shop_id"));
+            item.put("stock", rs.getInt("stock"));
+            return item;
+        }, skuId);
+        if (rows.isEmpty() || rows.get(0) == null) {
+            throw new ApiException(400, "规格不能购买");
+        }
+        return rows.get(0);
+    }
+
+    private List<Map<String, Object>> loadOnSale() {
+        List<Map<String, Object>> rows = jdbc.query("""
+                SELECT s.id, s.product_name, s.subtitle, s.points_zone, s.is_new, s.is_hot, s.is_home_recommend,
+                       s.sold_count + s.fake_sold_count sold_count, c.category_name, parent.category_name parent_name,
+                       k.id sku_id, k.sale_price, k.market_price, k.member_price
+                FROM product_spu s
+                JOIN product_category c ON c.id = s.category_id
+                LEFT JOIN product_category parent ON parent.id = c.parent_id
+                JOIN product_sku k ON k.spu_id = s.id AND k.status = 'ENABLED' AND k.sale_price IS NOT NULL
+                WHERE s.sales_status = 'ON_SALE'
+                  AND NOT EXISTS (SELECT 1 FROM product_sku child WHERE child.parent_sku_id = k.id)
+                ORDER BY s.id, k.sale_price, k.id
+                """, (rs, row) -> card(
+                rs.getLong("id"),
+                rs.getString("product_name"),
+                rs.getString("subtitle"),
+                rs.getString("category_name"),
+                rs.getString("parent_name"),
+                rs.getString("points_zone"),
+                rs.getInt("is_new") == 1,
+                rs.getInt("is_hot") == 1,
+                rs.getInt("is_home_recommend") == 1,
+                rs.getInt("sold_count"),
+                rs.getLong("sku_id"),
+                rs.getBigDecimal("sale_price"),
+                rs.getBigDecimal("market_price"),
+                rs.getBigDecimal("member_price")
+        ));
+        Map<Long, Map<String, Object>> first = new LinkedHashMap<>();
+        for (Map<String, Object> row : rows) {
+            first.putIfAbsent(((Number) row.get("id")).longValue(), row);
+        }
+        return new ArrayList<>(first.values());
+    }
+
+    private List<Map<String, Object>> skus(long spuId) {
+        return jdbc.query("""
+                SELECT k.id, k.sku_name, k.unit_name, k.sale_price, k.market_price, k.member_price,
+                       IFNULL(st.available_qty, 0) stock
+                FROM product_sku k
+                LEFT JOIN inventory_stock st ON st.sku_id = k.id
+                WHERE k.spu_id = ? AND k.status = 'ENABLED' AND k.sale_price IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM product_sku child WHERE child.parent_sku_id = k.id)
+                ORDER BY k.sort_no, k.id
+                """, (rs, row) -> {
+            Map<String, Object> item = new LinkedHashMap<>();
+            BigDecimal sale = money(rs.getBigDecimal("sale_price"));
+            BigDecimal member = rs.getBigDecimal("member_price");
+            BigDecimal price = member != null && member.signum() > 0 && member.compareTo(sale) <= 0 ? money(member) : sale;
+            item.put("id", rs.getLong("id"));
+            item.put("name", rs.getString("sku_name"));
+            item.put("unitName", blank(rs.getString("unit_name")));
+            item.put("price", price);
+            item.put("marketPrice", price.compareTo(sale) < 0 ? sale : money(rs.getBigDecimal("market_price")));
+            item.put("stock", rs.getInt("stock"));
+            return item;
+        }, spuId);
+    }
+
+    private List<Map<String, Object>> reviews(long spuId) {
+        return jdbc.query("""
+                SELECT r.review_content, r.created_at, m.nickname
+                FROM product_review r
+                JOIN member_account m ON m.id = r.member_id
+                WHERE r.status = 'VISIBLE'
+                  AND EXISTS (SELECT 1 FROM sales_order_item i WHERE i.order_id = r.order_id AND i.spu_id = ?)
+                ORDER BY r.id DESC
+                LIMIT 20
+                """, (rs, row) -> {
+            Map<String, Object> review = new LinkedHashMap<>();
+            review.put("user", rs.getString("nickname"));
+            review.put("text", blank(rs.getString("review_content")));
+            review.put("date", String.valueOf(rs.getTimestamp("created_at")).substring(0, 10));
+            return review;
+        }, spuId);
+    }
+
+    private static Map<String, Object> card(
+            long id,
+            String name,
+            String note,
+            String categoryName,
+            String parentName,
+            String pointsZone,
+            boolean isNew,
+            boolean isHot,
+            boolean home,
+            int sold,
+            long skuId,
+            BigDecimal salePrice,
+            BigDecimal marketPrice,
+            BigDecimal memberPrice
+    ) {
+        BigDecimal sale = money(salePrice);
+        BigDecimal price = memberPrice != null && memberPrice.signum() > 0 && memberPrice.compareTo(sale) <= 0
+                ? money(memberPrice)
+                : sale;
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("id", id);
+        item.put("skuId", skuId);
+        item.put("name", name);
+        item.put("note", blank(note));
+        item.put("categoryName", blank(categoryName));
+        item.put("parentName", blank(parentName));
+        item.put("pointsZone", blank(pointsZone));
+        item.put("isNew", isNew);
+        item.put("isHot", isHot);
+        item.put("isHomeRecommend", home);
+        item.put("soldCount", sold);
+        item.put("price", price);
+        item.put("marketPrice", price.compareTo(sale) < 0 ? sale : money(marketPrice));
+        item.put("tag", isHot ? "爆品" : isNew ? "新品" : "");
+        return item;
+    }
+
+    private static boolean matches(Map<String, Object> item, String tab) {
+        String category = item.get("categoryName") + " " + item.get("parentName");
+        return switch (tab) {
+            case "supplement" -> category.contains("保健");
+            case "senior" -> category.contains("中老年");
+            case "farm" -> category.contains("农渔");
+            case "new" -> truth(item, "isNew");
+            case "flash" -> truth(item, "isHot");
+            default -> true;
+        };
+    }
+
+    private static List<String> services(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of("正品保证", "精挑细选", "售后无忧");
+        }
+        String text = json.replace("[", "").replace("]", "").replace("\"", "");
+        List<String> items = new ArrayList<>();
+        for (String part : text.split(",")) {
+            if (!part.isBlank()) {
+                items.add(part.trim());
+            }
+        }
+        return items.isEmpty() ? List.of("正品保证", "精挑细选", "售后无忧") : items;
+    }
+
+    private static String plain(String html) {
+        if (html == null || html.isBlank()) {
+            return "";
+        }
+        return html.replaceAll("<[^>]+>", "\n").replace("&nbsp;", " ").replaceAll("[ \\t]+", " ").replaceAll("\\n{2,}", "\n").trim();
+    }
+
+    private static BigDecimal money(BigDecimal value) {
+        return value == null ? null : value.setScale(2, RoundingMode.HALF_UP);
+    }
+
+    private static String blank(String value) {
+        return value == null ? "" : value;
+    }
+
+    private static boolean truth(Map<String, Object> item, String key) {
+        return Boolean.TRUE.equals(item.get(key));
+    }
+}

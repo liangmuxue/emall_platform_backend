@@ -16,7 +16,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.emall.api.ApiException;
 import com.emall.auth.Session;
+import com.emall.mini.advisor.MiniAdvisorService;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Service;
@@ -29,10 +32,12 @@ public class CatalogService {
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
+    private final MiniAdvisorService advisor;
 
-    public CatalogService(JdbcTemplate jdbc, ObjectMapper json) {
+    public CatalogService(JdbcTemplate jdbc, ObjectMapper json, MiniAdvisorService advisor) {
         this.jdbc = jdbc;
         this.json = json;
+        this.advisor = advisor;
     }
 
     public List<Map<String, Object>> categories(boolean enabledOnly) {
@@ -153,6 +158,7 @@ public class CatalogService {
     public List<Map<String, Object>> products(Long shopId, String status) {
         StringBuilder sql = new StringBuilder("""
                 SELECT s.id, s.spu_no, s.product_name, s.sales_status, s.audit_remark, s.sold_count, s.category_id,
+                       s.points_zone, s.is_new, s.is_hot, s.is_home_recommend,
                        c.category_name, shop.shop_name, s.created_at
                 FROM product_spu s
                 JOIN product_category c ON c.id = s.category_id
@@ -181,6 +187,10 @@ public class CatalogService {
             item.put("categoryId", rs.getLong("category_id"));
             item.put("categoryName", rs.getString("category_name"));
             item.put("shopName", rs.getString("shop_name"));
+            item.put("pointsZone", rs.getString("points_zone"));
+            item.put("isNew", rs.getInt("is_new") == 1);
+            item.put("isHot", rs.getInt("is_hot") == 1);
+            item.put("isHomeRecommend", rs.getInt("is_home_recommend") == 1);
             item.put("createdAt", String.valueOf(rs.getTimestamp("created_at")));
             return item;
         }, args.toArray());
@@ -191,6 +201,7 @@ public class CatalogService {
     public Map<String, Object> product(long id, Long shopId) {
         List<Map<String, Object>> found = jdbc.query("""
                 SELECT s.id, s.shop_id, s.spu_no, s.product_name, s.subtitle, s.detail_html, s.service_json, s.sales_status,
+                       s.points_zone, s.is_new, s.is_hot, s.is_home_recommend,
                        s.audit_remark, s.sold_count, s.fake_sold_count, s.category_id, c.category_name, shop.shop_name
                 FROM product_spu s
                 JOIN product_category c ON c.id = s.category_id
@@ -208,6 +219,10 @@ public class CatalogService {
             item.put("subtitle", rs.getString("subtitle"));
             item.put("detail", rs.getString("detail_html"));
             item.put("services", servicesHtml(rs.getString("service_json")));
+            item.put("pointsZone", rs.getString("points_zone"));
+            item.put("isNew", rs.getInt("is_new") == 1);
+            item.put("isHot", rs.getInt("is_hot") == 1);
+            item.put("isHomeRecommend", rs.getInt("is_home_recommend") == 1);
             item.put("specImages", specImages(rs.getString("service_json")));
             item.put("salesStatus", rs.getString("sales_status"));
             item.put("statusName", statusName(rs.getString("sales_status")));
@@ -228,88 +243,27 @@ public class CatalogService {
         return item;
     }
 
-    public Map<String, Object> consumerProduct(long id, long memberId) {
-        Map<String, Object> item = product(id, null);
-        if (!"ON_SALE".equals(item.get("salesStatus"))) {
-            throw new ApiException(404, "商品不存在");
-        }
-        int sold = ((Number) item.get("soldCount")).intValue() + ((Number) item.get("fakeSold")).intValue();
-        item.put("soldCount", sold);
-        item.remove("fakeSold");
-        item.remove("auditRemark");
-        item.remove("salesStatus");
-        item.remove("statusName");
-        item.put("serviceText", plainText(String.valueOf(item.getOrDefault("services", ""))));
-        long shopId = ((Number) item.get("shopId")).longValue();
-        jdbc.query("""
-                SELECT address, cutoff_time FROM shop WHERE id = ?
-                """, rs -> {
-            item.put("shopAddress", rs.getString("address"));
-            String cutoff = rs.getString("cutoff_time");
-            item.put("cutoff", cutoff == null || cutoff.length() < 5 ? "" : cutoff.substring(0, 5));
-        }, shopId);
-        Integer favored = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM product_favorite WHERE member_id = ? AND spu_id = ?",
-                Integer.class,
-                memberId,
-                id
-        );
-        item.put("favorited", favored != null && favored > 0);
-        item.put("reviews", reviews(id));
-        return item;
-    }
-
-    @Transactional
-    public Map<String, Object> toggleFavorite(long memberId, long spuId) {
-        List<String> status = jdbc.query(
-                "SELECT sales_status FROM product_spu WHERE id = ?",
-                (rs, row) -> rs.getString("sales_status"),
-                spuId
-        );
-        if (status.isEmpty() || !"ON_SALE".equals(status.get(0))) {
-            throw new ApiException(404, "商品不存在");
-        }
-        Integer count = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM product_favorite WHERE member_id = ? AND spu_id = ?",
-                Integer.class,
-                memberId,
-                spuId
-        );
-        boolean favored = count != null && count > 0;
-        if (favored) {
-            jdbc.update("DELETE FROM product_favorite WHERE member_id = ? AND spu_id = ?", memberId, spuId);
-        } else {
-            jdbc.update("INSERT INTO product_favorite (member_id, spu_id) VALUES (?, ?)", memberId, spuId);
-        }
-        return Map.of("favorited", !favored);
-    }
-
-    private List<Map<String, Object>> reviews(long spuId) {
+    public List<Map<String, Object>> merchantReviews(long shopId) {
         return jdbc.query("""
-                SELECT r.score, r.review_content, r.created_at, m.nickname
+                SELECT r.id, r.review_content, r.status, r.created_at, o.order_no, m.nickname,
+                       (SELECT product_name_snapshot FROM sales_order_item WHERE order_id = r.order_id ORDER BY id LIMIT 1) product_name
                 FROM product_review r
+                JOIN sales_order o ON o.id = r.order_id
                 JOIN member_account m ON m.id = r.member_id
-                WHERE r.spu_id = ? AND r.status = 'VISIBLE'
+                WHERE o.shop_id = ?
                 ORDER BY r.id DESC
-                LIMIT 20
                 """, (rs, row) -> {
-            Map<String, Object> review = new LinkedHashMap<>();
-            review.put("user", rs.getString("nickname"));
-            review.put("score", rs.getInt("score"));
-            review.put("text", rs.getString("review_content"));
-            review.put("date", String.valueOf(rs.getTimestamp("created_at")).substring(0, 10));
-            return review;
-        }, spuId);
-    }
-
-    private static String plainText(String html) {
-        if (html == null || html.isBlank()) {
-            return "";
-        }
-        return html.replaceAll("<[^>]+>", " ")
-                .replace("&nbsp;", " ")
-                .replaceAll("\\s+", " ")
-                .trim();
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", rs.getLong("id"));
+            item.put("content", rs.getString("review_content"));
+            item.put("status", rs.getString("status"));
+            item.put("statusName", "HIDDEN".equals(rs.getString("status")) ? "已屏蔽" : "展示中");
+            item.put("orderNo", rs.getString("order_no"));
+            item.put("memberName", rs.getString("nickname"));
+            item.put("productName", rs.getString("product_name"));
+            item.put("createdAt", String.valueOf(rs.getTimestamp("created_at")).substring(0, 16));
+            return item;
+        }, shopId);
     }
 
     @Transactional
@@ -338,8 +292,12 @@ public class CatalogService {
         List<SkuDraft> specs = normalizeSpecs(draft.skus(), draft.specImages() == null || draft.specImages());
         String detail = sanitizeHtml(draft.detail());
         String services = serviceJson(sanitizeHtml(draft.services()), draft.specImages() == null || draft.specImages());
+        String zone = draft.pointsZone() == null || draft.pointsZone().isBlank() ? null : draft.pointsZone().trim();
+        int isNew = Boolean.TRUE.equals(draft.isNew()) ? 1 : 0;
+        int isHot = Boolean.TRUE.equals(draft.isHot()) ? 1 : 0;
+        int isHome = Boolean.TRUE.equals(draft.isHomeRecommend()) ? 1 : 0;
         if (id == null) {
-            long created = insertProduct(session, shopId, draft.categoryId(), name, detail, services, fakeSold);
+            long created = insertProduct(session, shopId, draft.categoryId(), name, detail, services, fakeSold, zone, isNew, isHot, isHome);
             replaceImages(created, images, session.accountId());
             replaceSkus(created, specs);
             return product(created, shopId);
@@ -347,9 +305,10 @@ public class CatalogService {
         salesStatus(id, shopId);
         jdbc.update("""
                 UPDATE product_spu
-                SET category_id = ?, product_name = ?, detail_html = ?, service_json = ?, fake_sold_count = ?
+                SET category_id = ?, product_name = ?, detail_html = ?, service_json = ?, fake_sold_count = ?,
+                    points_zone = ?, is_new = ?, is_hot = ?, is_home_recommend = ?
                 WHERE id = ? AND shop_id = ?
-                """, draft.categoryId(), name, blankToNull(detail), services, fakeSold, id, shopId);
+                """, draft.categoryId(), name, blankToNull(detail), services, fakeSold, zone, isNew, isHot, isHome, id, shopId);
         replaceImages(id, images, session.accountId());
         replaceSkus(id, specs);
         return product(id, shopId);
@@ -391,46 +350,20 @@ public class CatalogService {
                 SET sales_status = ?, audit_remark = ?, audited_by = ?, audited_at = NOW()
                 WHERE id = ?
                 """, next, blankToNull(remark), session.accountId(), id);
+        afterCommit(() -> advisor.syncProduct(id));
     }
 
-    public List<Map<String, Object>> shelf(Long categoryId, String keyword) {
-        List<Map<String, Object>> visible = visibleCategories(categories(false));
-        List<Long> scope = new ArrayList<>();
-        for (Map<String, Object> category : visible) {
-            if (categoryId == null || categoryId.equals(category.get("id")) || pathContains(category, categoryId)) {
-                scope.add((Long) category.get("id"));
+    private static void afterCommit(Runnable action) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            action.run();
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                action.run();
             }
-        }
-        if (scope.isEmpty()) {
-            return List.of();
-        }
-        StringBuilder sql = new StringBuilder("""
-                SELECT s.id, s.product_name, s.subtitle, s.sold_count + s.fake_sold_count AS sold_count, s.category_id, shop.shop_name
-                FROM product_spu s
-                JOIN shop ON shop.id = s.shop_id
-                WHERE s.sales_status = 'ON_SALE' AND s.category_id IN (
-                """);
-        sql.append("?,".repeat(scope.size()));
-        sql.setLength(sql.length() - 1);
-        sql.append(")");
-        List<Object> args = new ArrayList<>(scope);
-        if (keyword != null && !keyword.isBlank()) {
-            sql.append(" AND s.product_name LIKE ?");
-            args.add("%" + keyword.trim() + "%");
-        }
-        sql.append(" ORDER BY s.id DESC");
-        List<Map<String, Object>> rows = jdbc.query(sql.toString(), (rs, row) -> {
-            Map<String, Object> item = new LinkedHashMap<>();
-            item.put("id", rs.getLong("id"));
-            item.put("name", rs.getString("product_name"));
-            item.put("subtitle", rs.getString("subtitle"));
-            item.put("soldCount", rs.getInt("sold_count"));
-            item.put("categoryId", rs.getLong("category_id"));
-            item.put("shopName", rs.getString("shop_name"));
-            return item;
-        }, args.toArray());
-        attachListPrice(rows);
-        return rows;
+        });
     }
 
     public long merchantShopId(long accountId) {
@@ -751,11 +684,6 @@ public class CatalogService {
         return true;
     }
 
-    private static boolean pathContains(Map<String, Object> category, long ancestorId) {
-        String path = String.valueOf(category.get("path"));
-        return path.contains("/" + ancestorId + "/");
-    }
-
     private static String statusName(String status) {
         return switch (status) {
             case "DRAFT" -> "草稿";
@@ -813,7 +741,11 @@ public class CatalogService {
             String name,
             String detail,
             String services,
-            int fakeSold
+            int fakeSold,
+            String zone,
+            int isNew,
+            int isHot,
+            int isHome
     ) {
         for (int attempt = 0; attempt < 5; attempt++) {
             String spuNo = "SP" + System.currentTimeMillis() + (100 + SPU_RANDOM.nextInt(900));
@@ -821,8 +753,8 @@ public class CatalogService {
                 GeneratedKeyHolder keys = new GeneratedKeyHolder();
                 jdbc.update(connection -> {
                     var statement = connection.prepareStatement("""
-                            INSERT INTO product_spu (shop_id, category_id, spu_no, product_name, detail_html, service_json, sales_status, fake_sold_count, created_by)
-                            VALUES (?, ?, ?, ?, ?, ?, 'DRAFT', ?, ?)
+                            INSERT INTO product_spu (shop_id, category_id, spu_no, product_name, detail_html, service_json, sales_status, fake_sold_count, points_zone, is_new, is_hot, is_home_recommend, created_by)
+                            VALUES (?, ?, ?, ?, ?, ?, 'DRAFT', ?, ?, ?, ?, ?, ?)
                             """, new String[]{"id"});
                     statement.setLong(1, shopId);
                     statement.setLong(2, categoryId);
@@ -831,7 +763,11 @@ public class CatalogService {
                     statement.setString(5, blankToNull(detail));
                     statement.setString(6, services);
                     statement.setInt(7, fakeSold);
-                    statement.setLong(8, session.accountId());
+                    statement.setString(8, zone);
+                    statement.setInt(9, isNew);
+                    statement.setInt(10, isHot);
+                    statement.setInt(11, isHome);
+                    statement.setLong(12, session.accountId());
                     return statement;
                 }, keys);
                 return keys.getKey().longValue();
@@ -1002,7 +938,11 @@ public class CatalogService {
             String services,
             Boolean specImages,
             List<String> imageUrls,
-            List<SkuDraft> skus
+            List<SkuDraft> skus,
+            String pointsZone,
+            Boolean isNew,
+            Boolean isHot,
+            Boolean isHomeRecommend
     ) {
     }
 

@@ -27,19 +27,17 @@ public class FulfillmentService {
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
     private final CatalogService catalog;
-    private final TradeService trade;
 
-    public FulfillmentService(JdbcTemplate jdbc, ObjectMapper json, CatalogService catalog, TradeService trade) {
+    public FulfillmentService(JdbcTemplate jdbc, ObjectMapper json, CatalogService catalog) {
         this.jdbc = jdbc;
         this.json = json;
         this.catalog = catalog;
-        this.trade = trade;
     }
 
     public List<Map<String, Object>> merchantOrders(long accountId) {
         long shopId = catalog.merchantShopId(accountId);
         return jdbc.query("""
-                SELECT o.id, o.order_no, o.member_id, o.order_status, o.fulfillment_mode, o.pickup_code,
+                SELECT o.id, o.order_no, o.member_id, o.order_status, o.fulfillment_mode, o.pickup_code, o.proxy_order,
                        o.payable_amount, o.consignee_snapshot_json, o.created_at, o.paid_at,
                        m.nickname, m.mobile,
                        (SELECT product_name_snapshot FROM sales_order_item WHERE order_id = o.id ORDER BY id LIMIT 1) goods_name,
@@ -54,7 +52,7 @@ public class FulfillmentService {
     public Map<String, Object> merchantOrder(long accountId, long orderId) {
         long shopId = catalog.merchantShopId(accountId);
         Map<String, Object> order = one("""
-                SELECT o.id, o.order_no, o.member_id, o.order_status, o.fulfillment_mode, o.pickup_code,
+                SELECT o.id, o.order_no, o.member_id, o.order_status, o.fulfillment_mode, o.pickup_code, o.proxy_order,
                        o.payable_amount, o.goods_amount, o.full_reduction_amount, o.coupon_amount, o.discount_amount, o.point_discount_amount,
                        o.consignee_snapshot_json, o.created_at, o.paid_at, o.remark,
                        m.nickname, m.mobile,
@@ -69,57 +67,60 @@ public class FulfillmentService {
     }
 
     @Transactional
-    public Map<String, Object> prepare(long accountId, long orderId) {
+    public Map<String, Object> ship(long accountId, long orderId) {
         long shopId = catalog.merchantShopId(accountId);
         Head order = lockShop(shopId, orderId);
-        requirePickup(order);
-        if (!"PAID".equals(order.status())) {
-            throw new ApiException(400, "当前订单不能开始备货");
+        if (!"WAIT_SHIP".equals(order.status())) {
+            throw new ApiException(400, "当前订单不能发货");
         }
-        jdbc.update("UPDATE sales_order SET order_status = 'PREPARING' WHERE id = ?", orderId);
-        log(orderId, "PAID", "PREPARING", "START_PREPARE", "商家开始备货", "MERCHANT", accountId);
+        jdbc.update("UPDATE sales_order SET order_status = 'SHIPPING', shipped_at = NOW() WHERE id = ?", orderId);
+        log(orderId, "WAIT_SHIP", "SHIPPING", "SHIP", "商家已发货", "MERCHANT", accountId);
         return merchantOrder(accountId, orderId);
     }
 
     @Transactional
-    public Map<String, Object> ready(long accountId, long orderId) {
+    public Map<String, Object> arrive(long accountId, long orderId) {
         long shopId = catalog.merchantShopId(accountId);
         Head order = lockShop(shopId, orderId);
-        requirePickup(order);
-        if (order.pickupPointId() == null) {
-            throw new ApiException(400, "订单还没有自提点");
+        if (!"SHIPPING".equals(order.status())) {
+            throw new ApiException(400, "请先发货");
         }
-        if (!"PREPARING".equals(order.status())) {
-            throw new ApiException(400, "请先开始备货");
+        if ("SELF_PICKUP".equals(order.mode())) {
+            if (order.pickupPointId() == null) {
+                throw new ApiException(400, "订单还没有自提点");
+            }
+            String code = freshCode();
+            jdbc.update("""
+                    UPDATE sales_order
+                    SET order_status = 'WAIT_RECEIVE', pickup_code = ?
+                    WHERE id = ?
+                    """, code, orderId);
+            log(orderId, "SHIPPING", "WAIT_RECEIVE", "ARRIVE", "待自提，提货码 " + pretty(code), "MERCHANT", accountId);
+        } else {
+            jdbc.update("UPDATE sales_order SET order_status = 'WAIT_RECEIVE' WHERE id = ?", orderId);
+            log(orderId, "SHIPPING", "WAIT_RECEIVE", "ARRIVE", "待收货", "MERCHANT", accountId);
         }
-        String code = freshCode();
-        jdbc.update("""
-                UPDATE sales_order
-                SET order_status = 'READY_PICKUP', pickup_code = ?, prepared_at = NOW()
-                WHERE id = ?
-                """, code, orderId);
-        log(orderId, "PREPARING", "READY_PICKUP", "FINISH_PREPARE", "备货完成，取件码 " + pretty(code), "MERCHANT", accountId);
         return merchantOrder(accountId, orderId);
     }
 
     public Map<String, Object> pickupBoard(long accountId) {
         Point point = point(accountId);
         List<Map<String, Object>> orders = jdbc.query("""
-                SELECT o.id, o.order_no, o.member_id, o.order_status, o.fulfillment_mode, o.pickup_code,
+                SELECT o.id, o.order_no, o.member_id, o.order_status, o.fulfillment_mode, o.pickup_code, o.proxy_order,
                        o.payable_amount, o.consignee_snapshot_json, o.created_at, o.paid_at,
                        m.nickname, m.mobile,
                        (SELECT product_name_snapshot FROM sales_order_item WHERE order_id = o.id ORDER BY id LIMIT 1) goods_name,
                        (SELECT COALESCE(SUM(quantity), 0) FROM sales_order_item WHERE order_id = o.id) goods_qty
                 FROM sales_order o
                 JOIN member_account m ON m.id = o.member_id
-                WHERE o.pickup_point_id = ? AND o.order_status IN ('READY_PICKUP', 'PICKED_UP', 'COMPLETED')
+                WHERE o.pickup_point_id = ? AND o.order_status IN ('WAIT_RECEIVE', 'COMPLETED')
                 ORDER BY o.id DESC
                 """, (rs, row) -> summary(rs), point.id());
         int waiting = 0;
         int picked = 0;
         for (Map<String, Object> order : orders) {
             String status = String.valueOf(order.get("status"));
-            if ("READY_PICKUP".equals(status)) {
+            if ("WAIT_RECEIVE".equals(status)) {
                 waiting++;
             } else {
                 picked++;
@@ -137,7 +138,7 @@ public class FulfillmentService {
     public Map<String, Object> pickupOrder(long accountId, long orderId) {
         Point point = point(accountId);
         Map<String, Object> order = one("""
-                SELECT o.id, o.order_no, o.member_id, o.order_status, o.fulfillment_mode, o.pickup_code,
+                SELECT o.id, o.order_no, o.member_id, o.order_status, o.fulfillment_mode, o.pickup_code, o.proxy_order,
                        o.payable_amount, o.goods_amount, o.full_reduction_amount, o.coupon_amount, o.discount_amount, o.point_discount_amount,
                        o.consignee_snapshot_json, o.created_at, o.paid_at, o.remark,
                        m.nickname, m.mobile,
@@ -163,8 +164,8 @@ public class FulfillmentService {
                 WHERE pickup_point_id = ? AND pickup_code = ?
                 ORDER BY id DESC
                 """, (rs, row) -> {
-            if (!"READY_PICKUP".equals(rs.getString("order_status"))) {
-                throw new ApiException(400, "当前订单不处于待自提状态");
+            if (!"WAIT_RECEIVE".equals(rs.getString("order_status"))) {
+                throw new ApiException(400, "当前订单不处于待收货状态");
             }
             return rs.getLong("id");
         }, point.id(), digits);
@@ -179,69 +180,101 @@ public class FulfillmentService {
         Point point = point(accountId);
         String digits = digits(code);
         Head order = lockPickup(point.id(), orderId);
-        if (!"READY_PICKUP".equals(order.status())) {
-            throw new ApiException(400, "当前订单不处于待自提状态");
+        if (!"WAIT_RECEIVE".equals(order.status())) {
+            throw new ApiException(400, "当前订单不处于待收货状态");
         }
         if (order.pickupCode() == null || !order.pickupCode().equals(digits)) {
             throw new ApiException(400, "提货码不正确");
         }
         jdbc.update("""
-                UPDATE sales_order SET order_status = 'PICKED_UP', picked_up_at = NOW() WHERE id = ?
+                UPDATE sales_order SET order_status = 'COMPLETED', completed_at = NOW() WHERE id = ?
                 """, orderId);
-        log(orderId, "READY_PICKUP", "PICKED_UP", "PICKUP_CONFIRM", "自提点确认已自提", "PICKUP", accountId);
+        grant(order);
+        refreshLevel(order.memberId());
+        log(orderId, "WAIT_RECEIVE", "COMPLETED", "PICKUP_CONFIRM", "自提点确认已自提", "PICKUP", accountId);
         return pickupOrder(accountId, orderId);
     }
 
-    @Transactional
-    public Map<String, Object> receive(long memberId, long orderId) {
-        Head order = lockMember(memberId, orderId);
-        if ("COMPLETED".equals(order.status())) {
-            return trade.orderView(memberId, orderId);
-        }
-        if (!"PICKED_UP".equals(order.status())) {
-            throw new ApiException(400, "请先到店取货，再确认收货");
-        }
-        jdbc.update("""
-                UPDATE sales_order SET order_status = 'COMPLETED', completed_at = NOW() WHERE id = ?
-                """, orderId);
-        grant(memberId, order.orderNo(), order.payable());
-        jdbc.update("""
-                INSERT INTO order_status_log
-                (order_id, from_status, to_status, action, remark, operator_type, member_operator_id)
-                VALUES (?, 'PICKED_UP', 'COMPLETED', 'CONFIRM_RECEIPT', '会员确认收货', 'MEMBER', ?)
-                """, orderId, memberId);
-        return trade.orderView(memberId, orderId);
-    }
-
-    private void grant(long memberId, String orderNo, BigDecimal payable) {
-        int points = payable.setScale(0, RoundingMode.DOWN).intValue();
-        if (points <= 0) {
-            return;
-        }
+    private void grant(Head order) {
         Integer exists = jdbc.queryForObject("""
                 SELECT COUNT(*) FROM point_ledger
                 WHERE member_id = ? AND change_type = 'ORDER_GAIN' AND related_no = ?
-                """, Integer.class, memberId, orderNo);
+                """, Integer.class, order.memberId(), order.orderNo());
         if (exists != null && exists > 0) {
             return;
         }
+        BigDecimal paid = order.payable();
+        BigDecimal goods = jdbc.queryForObject(
+                "SELECT goods_amount FROM sales_order WHERE id = ?",
+                BigDecimal.class,
+                order.id()
+        );
+        BigDecimal zone = jdbc.queryForObject(
+                "SELECT COALESCE(SUM(item_amount), 0) FROM sales_order_item WHERE order_id = ? AND in_points_zone = 1",
+                BigDecimal.class,
+                order.id()
+        );
+        List<MemberRate> members = jdbc.query(
+                "SELECT member_level, birthday FROM member_account WHERE id = ?",
+                (rs, row) -> new MemberRate(rs.getString("member_level"), rs.getDate("birthday")),
+                order.memberId()
+        );
+        MemberRate member = members.isEmpty() ? new MemberRate("普通会员", null) : members.get(0);
+        BigDecimal rate = rateOf(member);
+        int consumption = Math.min(500, paid.multiply(rate).setScale(0, RoundingMode.DOWN).intValue());
+        BigDecimal zonePaid = goods == null || goods.signum() == 0 || zone == null
+                ? BigDecimal.ZERO
+                : paid.multiply(zone).divide(goods, 2, RoundingMode.DOWN);
+        int category = Math.min(1000, zonePaid.setScale(0, RoundingMode.DOWN).intValue() * 2);
+        int after = lastPoints(order.memberId());
+        if (consumption > 0) {
+            after += consumption;
+            writeGain(order.memberId(), consumption, after, "CONSUMPTION", order.orderNo(), "订单完成获得消费积分");
+        }
+        if (category > 0) {
+            after += category;
+            writeGain(order.memberId(), category, after, "CATEGORY", order.orderNo(), "订单完成获得品类加码");
+        }
+    }
+
+    private void refreshLevel(long memberId) {
+        BigDecimal paid = jdbc.queryForObject("""
+                SELECT COALESCE(SUM(paid_amount), 0) FROM sales_order
+                WHERE member_id = ? AND order_status = 'COMPLETED'
+                  AND completed_at >= DATE_SUB(NOW(), INTERVAL 12 MONTH)
+                """, BigDecimal.class, memberId);
+        BigDecimal total = paid == null ? BigDecimal.ZERO : paid;
+        String level = total.compareTo(new BigDecimal("2000")) >= 0
+                ? "金卡会员"
+                : total.compareTo(new BigDecimal("500")) >= 0 ? "银卡会员" : "普通会员";
+        jdbc.update("UPDATE member_account SET member_level = ? WHERE id = ?", level, memberId);
+    }
+
+    private static BigDecimal rateOf(MemberRate member) {
+        boolean birthdayMonth = member.birthday() != null
+                && member.birthday().toLocalDate().getMonthValue() == java.time.LocalDate.now().getMonthValue();
+        return switch (member.level() == null ? "" : member.level()) {
+            case "金卡会员" -> new BigDecimal("1.5");
+            case "银卡会员" -> birthdayMonth ? new BigDecimal("2") : new BigDecimal("1.2");
+            default -> BigDecimal.ONE;
+        };
+    }
+
+    private int lastPoints(long memberId) {
         List<Integer> last = jdbc.query(
                 "SELECT points_after FROM point_ledger WHERE member_id = ? ORDER BY id DESC LIMIT 1",
                 (rs, row) -> rs.getInt("points_after"),
                 memberId
         );
-        int after = (last.isEmpty() ? 0 : last.get(0)) + points;
-        jdbc.update("""
-                INSERT INTO point_ledger
-                (ledger_no, member_id, change_type, change_points, point_bucket, points_after, related_no, remark)
-                VALUES (?, ?, 'ORDER_GAIN', ?, 'BEHAVIOR', ?, ?, '确认收货获得消费积分')
-                """, nextNo("PT"), memberId, points, after, orderNo);
+        return last.isEmpty() ? 0 : last.get(0);
     }
 
-    private void requirePickup(Head order) {
-        if (!"SELF_PICKUP".equals(order.mode())) {
-            throw new ApiException(400, "配送订单的发货下一阶段再做");
-        }
+    private void writeGain(long memberId, int points, int after, String bucket, String orderNo, String remark) {
+        jdbc.update("""
+                INSERT INTO point_ledger
+                (ledger_no, member_id, change_type, change_points, point_bucket, points_after, expire_at, related_no, remark)
+                VALUES (?, ?, 'ORDER_GAIN', ?, ?, ?, DATE_ADD(NOW(), INTERVAL 1 YEAR), ?, ?)
+                """, nextNo("PT"), memberId, points, bucket, after, orderNo, remark);
     }
 
     private String freshCode() {
@@ -275,17 +308,6 @@ public class FulfillmentService {
                 SELECT id, order_no, member_id, pickup_point_id, fulfillment_mode, pickup_code, order_status, payable_amount
                 FROM sales_order WHERE id = ? AND pickup_point_id = ? FOR UPDATE
                 """, (rs, row) -> head(rs), orderId, pointId);
-        if (found.isEmpty()) {
-            throw new ApiException(404, "订单不存在");
-        }
-        return found.get(0);
-    }
-
-    private Head lockMember(long memberId, long orderId) {
-        List<Head> found = jdbc.query("""
-                SELECT id, order_no, member_id, pickup_point_id, fulfillment_mode, pickup_code, order_status, payable_amount
-                FROM sales_order WHERE id = ? AND member_id = ? FOR UPDATE
-                """, (rs, row) -> head(rs), orderId, memberId);
         if (found.isEmpty()) {
             throw new ApiException(404, "订单不存在");
         }
@@ -335,8 +357,10 @@ public class FulfillmentService {
         String snapshot = rs.getString("consignee_snapshot_json");
         order.put("buyer", rs.getString("nickname"));
         order.put("mobile", mask(rs.getString("mobile")));
+        order.put("proxyOrder", hasColumn(rs, "proxy_order") && rs.getInt("proxy_order") == 1);
         order.put("destinationName", jsonText(snapshot, "name"));
-        order.put("destinationAddress", jsonText(snapshot, "address"));
+        String address = jsonText(snapshot, "address");
+        order.put("destinationAddress", address.isBlank() ? jsonText(snapshot, "pickup") : address);
         order.put("destinationPhone", jsonText(snapshot, "phone"));
         putAmount(order, rs, "goods_amount", "goodsAmount");
         putAmount(order, rs, "full_reduction_amount", "fullReductionAmount");
@@ -414,31 +438,30 @@ public class FulfillmentService {
     }
 
     private static String action(String status, String mode) {
-        if (!"SELF_PICKUP".equals(mode)) {
-            return "NONE";
-        }
         return switch (status) {
-            case "PAID" -> "PREPARE";
-            case "PREPARING" -> "READY";
+            case "WAIT_SHIP" -> "SHIP";
+            case "SHIPPING" -> "ARRIVE";
             default -> "NONE";
         };
     }
 
     private static String actionName(String status, String mode) {
         return switch (action(status, mode)) {
-            case "PREPARE" -> "开始备货";
-            case "READY" -> "备货完成";
+            case "SHIP" -> "发货";
+            case "ARRIVE" -> "SELF_PICKUP".equals(mode) ? "可自提" : "待收货";
             default -> "";
         };
     }
 
     private static String statusName(String status) {
         return switch (status) {
-            case "PAID" -> "待备货";
-            case "PREPARING" -> "备货中";
-            case "READY_PICKUP" -> "待自提";
-            case "PICKED_UP" -> "已自提";
+            case "PENDING_PAY" -> "待付款";
+            case "WAIT_SHIP" -> "待发货";
+            case "SHIPPING" -> "配送中";
+            case "WAIT_RECEIVE" -> "待收货";
             case "COMPLETED" -> "已完成";
+            case "CANCELLED" -> "已关闭";
+            case "REFUNDED" -> "已退款";
             default -> status;
         };
     }
@@ -541,5 +564,8 @@ public class FulfillmentService {
     }
 
     private record Point(long id, String name, String address) {
+    }
+
+    private record MemberRate(String level, java.sql.Date birthday) {
     }
 }

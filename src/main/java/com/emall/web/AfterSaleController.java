@@ -6,7 +6,6 @@ import java.util.Map;
 import com.emall.api.ApiResponse;
 import com.emall.auth.Session;
 import com.emall.trade.AfterSaleService;
-import com.emall.trade.AfterSaleService.ApplyRequest;
 import com.emall.trade.AfterSaleService.ReplyRequest;
 import com.emall.trade.AfterSaleService.VerdictRequest;
 import jakarta.servlet.http.HttpServletRequest;
@@ -23,52 +22,6 @@ public class AfterSaleController {
 
     public AfterSaleController(AfterSaleService afterSale) {
         this.afterSale = afterSale;
-    }
-
-    @GetMapping("/api/c/orders/{id}/after-sales")
-    public ApiResponse<Map<String, Object>> board(HttpServletRequest request, @PathVariable long id) {
-        return ApiResponse.ok(afterSale.memberBoard(account(request), id));
-    }
-
-    @PostMapping("/api/c/orders/{id}/after-sales/quote")
-    public ApiResponse<Map<String, Object>> quote(
-            HttpServletRequest request,
-            @PathVariable long id,
-            @RequestBody ApplyRequest body
-    ) {
-        return ApiResponse.ok(afterSale.quote(account(request), id, body));
-    }
-
-    @PostMapping("/api/c/orders/{id}/after-sales")
-    public ApiResponse<Map<String, Object>> apply(
-            HttpServletRequest request,
-            @PathVariable long id,
-            @RequestBody ApplyRequest body
-    ) {
-        return ApiResponse.ok(afterSale.apply(account(request), id, body));
-    }
-
-    @PostMapping("/api/c/after-sales/{id}/tracking")
-    public ApiResponse<Map<String, Object>> tracking(
-            HttpServletRequest request,
-            @PathVariable long id,
-            @RequestBody TrackingBody body
-    ) {
-        return ApiResponse.ok(afterSale.tracking(account(request), id, body == null ? null : body.trackingNo()));
-    }
-
-    @PostMapping("/api/c/after-sales/{id}/arbitrate")
-    public ApiResponse<Map<String, Object>> arbitrate(
-            HttpServletRequest request,
-            @PathVariable long id,
-            @RequestBody ReasonBody body
-    ) {
-        return ApiResponse.ok(afterSale.arbitrate(account(request), id, body == null ? null : body.reason()));
-    }
-
-    @PostMapping("/api/c/after-sales/{id}/cancel")
-    public ApiResponse<Map<String, Object>> cancel(HttpServletRequest request, @PathVariable long id) {
-        return ApiResponse.ok(afterSale.cancel(account(request), id));
     }
 
     @GetMapping("/api/merchant/after-sales")
@@ -132,9 +85,4 @@ public class AfterSaleController {
         return ((Session) request.getAttribute(Session.ATTR)).accountId();
     }
 
-    public record TrackingBody(String trackingNo) {
-    }
-
-    public record ReasonBody(String reason) {
-    }
 }

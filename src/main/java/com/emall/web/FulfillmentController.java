@@ -33,14 +33,14 @@ public class FulfillmentController {
         return ApiResponse.ok(fulfillment.merchantOrder(account(request), id));
     }
 
-    @PostMapping({"/api/merchant/orders/{id}/prepare", "/api/mer/orders/{id}/prepare"})
-    public ApiResponse<Map<String, Object>> prepare(HttpServletRequest request, @PathVariable long id) {
-        return ApiResponse.ok(fulfillment.prepare(account(request), id));
+    @PostMapping({"/api/merchant/orders/{id}/ship", "/api/mer/orders/{id}/ship"})
+    public ApiResponse<Map<String, Object>> ship(HttpServletRequest request, @PathVariable long id) {
+        return ApiResponse.ok(fulfillment.ship(account(request), id));
     }
 
-    @PostMapping({"/api/merchant/orders/{id}/ready", "/api/mer/orders/{id}/ready"})
-    public ApiResponse<Map<String, Object>> ready(HttpServletRequest request, @PathVariable long id) {
-        return ApiResponse.ok(fulfillment.ready(account(request), id));
+    @PostMapping({"/api/merchant/orders/{id}/arrive", "/api/mer/orders/{id}/arrive"})
+    public ApiResponse<Map<String, Object>> arrive(HttpServletRequest request, @PathVariable long id) {
+        return ApiResponse.ok(fulfillment.arrive(account(request), id));
     }
 
     @GetMapping("/api/pickup/orders")
@@ -65,11 +65,6 @@ public class FulfillmentController {
             @RequestBody CodeBody body
     ) {
         return ApiResponse.ok(fulfillment.confirmPickup(account(request), id, body == null ? null : body.code()));
-    }
-
-    @PostMapping("/api/c/orders/{id}/receive")
-    public ApiResponse<Map<String, Object>> receive(HttpServletRequest request, @PathVariable long id) {
-        return ApiResponse.ok(fulfillment.receive(account(request), id));
     }
 
     private static long account(HttpServletRequest request) {

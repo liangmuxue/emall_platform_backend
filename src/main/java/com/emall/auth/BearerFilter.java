@@ -18,7 +18,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 @Order(0)
 public class BearerFilter extends OncePerRequestFilter {
 
-    private static final Set<String> CLIENTS = Set.of("c", "mer", "pickup", "platform", "merchant");
+    private static final Set<String> CLIENTS = Set.of("mer", "pickup", "platform", "merchant");
 
     private final JwtService jwtService;
     private final TokenStore tokenStore;

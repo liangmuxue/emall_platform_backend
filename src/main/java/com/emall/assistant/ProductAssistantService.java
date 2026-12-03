@@ -1,8 +1,11 @@
 package com.emall.assistant;
 
 import java.math.BigDecimal;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -10,6 +13,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.text.PDFTextStripper;
 
 import com.emall.api.ApiException;
 import com.emall.config.FileStorageConfig;
@@ -81,21 +87,33 @@ public class ProductAssistantService {
     private final ObjectMapper json;
     private final FileStorageConfig storage;
     private final RestClient deepseek;
+    private final RestClient siliconflow;
     private final String apiKey;
+    private final String siliconflowKey;
+    private final String model;
 
     public ProductAssistantService(
             ObjectMapper json,
             FileStorageConfig storage,
-            @Value("${emall.deepseek-api-key:}") String apiKey
+            @Value("${emall.deepseek-api-key:}") String apiKey,
+            @Value("${emall.siliconflow-api-key:}") String siliconflowKey,
+            @Value("${emall.siliconflow-base-url:https://api.siliconflow.cn/v1}") String siliconflowBaseUrl,
+            @Value("${emall.product-assistant-model:XingChenAGI/Xing4.1-Preview}") String model
     ) {
         this.json = json;
         this.storage = storage;
         this.apiKey = apiKey == null ? "" : apiKey.trim();
+        this.siliconflowKey = siliconflowKey == null ? "" : siliconflowKey.trim();
+        this.model = model == null || model.isBlank() ? "XingChenAGI/Xing4.1-Preview" : model.trim();
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(Duration.ofSeconds(15));
         factory.setReadTimeout(Duration.ofSeconds(180));
         this.deepseek = RestClient.builder()
                 .baseUrl("https://api.deepseek.com")
+                .requestFactory(factory)
+                .build();
+        this.siliconflow = RestClient.builder()
+                .baseUrl(siliconflowBaseUrl)
                 .requestFactory(factory)
                 .build();
     }
@@ -107,7 +125,7 @@ public class ProductAssistantService {
             String history,
             List<MultipartFile> files
     ) {
-        if (apiKey.isBlank()) {
+        if (siliconflowKey.isBlank()) {
             throw new ApiException(503, "商品助手还没有配置");
         }
         String text = message == null ? "" : message.trim();
@@ -124,10 +142,10 @@ public class ProductAssistantService {
         messages.add(Map.of("role", "user", "content", userContent(text, draft, uploaded)));
 
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("model", "deepseek-flash");
+        body.put("model", model);
         body.put("messages", messages);
-        body.put("thinking", Map.of("type", "disabled"));
         body.put("response_format", Map.of("type", "json_object"));
+        body.put("enable_thinking", false);
         body.put("max_tokens", 4096);
 
         JsonNode root = postJson("/chat/completions", body);
@@ -142,7 +160,11 @@ public class ProductAssistantService {
         if (!uploaded.isEmpty()) {
             prompt.append("\n\n附件：");
             for (int i = 0; i < uploaded.size(); i++) {
-                prompt.append("\n").append(i + 1).append(". ").append(uploaded.get(i).name());
+                Uploaded file = uploaded.get(i);
+                prompt.append("\n").append(i + 1).append(". ").append(file.name());
+                if (!file.text().isBlank()) {
+                    prompt.append("\n").append(clip(file.text(), 4000));
+                }
             }
         }
         List<Picture> pictures = pictures(uploaded);
@@ -155,8 +177,19 @@ public class ProductAssistantService {
         }
         List<Map<String, Object>> content = new ArrayList<>();
         content.add(Map.of("type", "text", "text", prompt.toString()));
-        for (Uploaded file : uploaded) {
-            content.add(Map.of("type", "file", "file_id", file.fileId()));
+        boolean canSeeImages = model.toLowerCase(Locale.ROOT).contains("vl");
+        for (Picture picture : pictures) {
+            if (!canSeeImages || picture.bytes().length > 4L * 1024 * 1024) {
+                continue;
+            }
+            String mime = mime(picture.extension());
+            content.add(Map.of(
+                    "type", "image_url",
+                    "image_url", Map.of(
+                            "url", "data:" + mime + ";base64," + Base64.getEncoder().encodeToString(picture.bytes()),
+                            "detail", "low"
+                    )
+            ));
         }
         return content;
     }
@@ -317,8 +350,7 @@ public class ProductAssistantService {
                 throw new ApiException(400, "单个附件不能超过 15MB");
             }
             String name = file.getOriginalFilename() == null ? "附件" : file.getOriginalFilename();
-            String purpose = purpose(name);
-            if (purpose == null) {
+            if (purpose(name) == null) {
                 throw new ApiException(400, "附件只支持图片、PDF、Word、PPT、Excel 和文本");
             }
             byte[] bytes;
@@ -327,8 +359,7 @@ public class ProductAssistantService {
             } catch (Exception exception) {
                 throw new ApiException(400, "附件读取失败");
             }
-            String fileId = uploadToDeepSeek(name, purpose, bytes);
-            uploaded.add(new Uploaded(name, fileId, picturesOf(name, bytes)));
+            uploaded.add(new Uploaded(name, "", picturesOf(name, bytes), attachmentText(name, bytes)));
         }
         return uploaded;
     }
@@ -369,9 +400,9 @@ public class ProductAssistantService {
 
     private JsonNode postJson(String path, Map<String, Object> body) {
         try {
-            String response = deepseek.post()
+            String response = siliconflow.post()
                     .uri(path)
-                    .header("Authorization", "Bearer " + apiKey)
+                    .header("Authorization", "Bearer " + siliconflowKey)
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(body)
                     .retrieve()
@@ -531,6 +562,85 @@ public class ProductAssistantService {
         return messages;
     }
 
+    private static String attachmentText(String name, byte[] bytes) {
+        String kind = extension(name);
+        String text = switch (kind) {
+            case ".txt", ".md", ".csv", ".json" -> decodeText(bytes);
+            case ".pdf" -> pdfText(bytes);
+            case ".docx", ".xlsx", ".pptx" -> officeText(kind, bytes);
+            case ".doc", ".xls", ".ppt" -> "这是旧格式，读不出正文。请另存为 docx、xlsx 或 pptx。";
+            default -> "";
+        };
+        return clip(text, 4000);
+    }
+
+    private static String decodeText(byte[] bytes) {
+        String utf8 = new String(bytes, StandardCharsets.UTF_8);
+        if (utf8.indexOf('\uFFFD') < 0) {
+            return utf8;
+        }
+        return new String(bytes, Charset.forName("GBK"));
+    }
+
+    private static String pdfText(byte[] bytes) {
+        try (var document = Loader.loadPDF(bytes)) {
+            return new PDFTextStripper().getText(document);
+        } catch (Exception exception) {
+            log.warn("Reading PDF text failed");
+            return "";
+        }
+    }
+
+    private static String officeText(String kind, byte[] bytes) {
+        StringBuilder text = new StringBuilder();
+        try (java.util.zip.ZipInputStream zip = new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(bytes))) {
+            java.util.zip.ZipEntry entry;
+            while ((entry = zip.getNextEntry()) != null && text.length() < 8000) {
+                String path = entry.getName().replace('\\', '/');
+                boolean wanted = switch (kind) {
+                    case ".docx" -> "word/document.xml".equals(path);
+                    case ".xlsx" -> "xl/sharedStrings.xml".equals(path);
+                    case ".pptx" -> path.startsWith("ppt/slides/slide") && path.endsWith(".xml");
+                    default -> false;
+                };
+                if (!wanted) {
+                    continue;
+                }
+                String xml = new String(zip.readAllBytes(), StandardCharsets.UTF_8);
+                if (".docx".equals(kind)) {
+                    text.append(xml.replace("</w:p>", "\n").replaceAll("<[^>]+>", ""));
+                } else if (".xlsx".equals(kind)) {
+                    Matcher matcher = Pattern.compile("<t[^>]*>(.*?)</t>").matcher(xml);
+                    while (matcher.find()) {
+                        text.append(matcher.group(1)).append('\n');
+                    }
+                } else {
+                    Matcher matcher = Pattern.compile("<a:t[^>]*>(.*?)</a:t>").matcher(xml);
+                    while (matcher.find()) {
+                        text.append(matcher.group(1)).append('\n');
+                    }
+                }
+            }
+        } catch (Exception exception) {
+            log.warn("Reading office text failed");
+        }
+        return text.toString()
+                .replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&#10;", "\n");
+    }
+
+    private static String mime(String extension) {
+        return switch (extension) {
+            case ".png" -> "image/png";
+            case ".gif" -> "image/gif";
+            case ".webp" -> "image/webp";
+            default -> "image/jpeg";
+        };
+    }
+
     private static String purpose(String name) {
         String extension = extension(name);
         return switch (extension) {
@@ -672,7 +782,7 @@ public class ProductAssistantService {
         return text.length() <= max ? text : text.substring(0, max);
     }
 
-    private record Uploaded(String name, String fileId, List<Picture> pictures) {
+    private record Uploaded(String name, String fileId, List<Picture> pictures, String text) {
     }
 
     private record Picture(String label, byte[] bytes, String extension) {

@@ -46,8 +46,11 @@ public class MiniAdvisorService {
     private final RestClient qdrant;
     private final RestClient ollama;
     private final RestClient deepseek;
+    private final RestClient siliconflow;
     private final String qdrantKey;
     private final String deepseekKey;
+    private final String siliconflowKey;
+    private final String advisorModel;
     private final String embedModel;
     private final String collection;
     private final String productCollection;
@@ -61,6 +64,9 @@ public class MiniAdvisorService {
             @Value("${emall.qdrant-api-key:}") String qdrantKey,
             @Value("${emall.ollama-url}") String ollamaUrl,
             @Value("${emall.deepseek-api-key:}") String deepseekKey,
+            @Value("${emall.siliconflow-api-key:}") String siliconflowKey,
+            @Value("${emall.siliconflow-base-url:https://api.siliconflow.cn/v1}") String siliconflowBaseUrl,
+            @Value("${emall.advisor-chat-model:XingChenAGI/Xing4.1-Preview}") String advisorModel,
             @Value("${emall.advisor-embed-model:bge-m3}") String embedModel,
             @Value("${emall.advisor-collection:health_knowledge}") String collection,
             @Value("${emall.advisor-product-collection:product_advice}") String productCollection
@@ -69,12 +75,16 @@ public class MiniAdvisorService {
         this.jdbc = jdbc;
         this.qdrantKey = qdrantKey == null ? "" : qdrantKey.trim();
         this.deepseekKey = deepseekKey == null ? "" : deepseekKey.trim();
+        this.siliconflowKey = siliconflowKey == null ? "" : siliconflowKey.trim();
+        this.advisorModel = advisorModel == null || advisorModel.isBlank()
+                ? "XingChenAGI/Xing4.1-Preview" : advisorModel.trim();
         this.embedModel = embedModel;
         this.collection = collection;
         this.productCollection = productCollection;
         this.qdrant = client(qdrantUrl, 20);
         this.ollama = client(ollamaUrl, 60);
         this.deepseek = client("https://api.deepseek.com", 60);
+        this.siliconflow = client(siliconflowBaseUrl, 60);
     }
 
     @EventListener(ApplicationReadyEvent.class)
@@ -110,7 +120,7 @@ public class MiniAdvisorService {
         if (text.isBlank()) {
             throw new ApiException(400, "请输入想咨询的问题");
         }
-        if (qdrantKey.isBlank() || deepseekKey.isBlank()) {
+        if (qdrantKey.isBlank() || siliconflowKey.isBlank()) {
             throw new ApiException(503, "健康顾问还没有配置");
         }
         ensureKnowledge();
@@ -123,27 +133,34 @@ public class MiniAdvisorService {
             try {
                 String query = profile.isBlank() ? text : text + "。" + profile.replace('\n', '，');
                 List<Double> vector = embed(clip(query, 1000));
-                snippets = search(collection, vector, 3, 0.45);
-                candidates = sellable(searchIds(productCollection, vector, 4, 0.4));
+                snippets = search(collection, vector, 1, 0.45);
+                candidates = topTwo(sellable(searchIds(productCollection, vector, 8, 0.4)));
+                if (candidates.size() < 2) {
+                    candidates = topTwo(sellable(searchIds(productCollection, vector, 8, 0)));
+                }
             } catch (ApiException exception) {
                 log.warn("Advisor search skipped: {}", exception.getMessage());
             }
         }
         Answer answer = complete(text, history, snippets, profile, candidates, advise);
         List<Map<String, Object>> products = new ArrayList<>();
-        for (Long id : answer.productIds()) {
-            if (candidates.containsKey(id)) {
-                products.add(candidates.get(id));
-            }
-        }
-        if (health && products.isEmpty()) {
-            int count = 0;
-            for (Map<String, Object> card : candidates.values()) {
-                if (count >= 2) {
+        if (health) {
+            for (Long id : answer.productIds()) {
+                if (products.size() >= 2) {
                     break;
                 }
-                products.add(card);
-                count++;
+                if (candidates.containsKey(id)) {
+                    products.add(candidates.get(id));
+                }
+            }
+            for (Map<String, Object> card : candidates.values()) {
+                if (products.size() >= 2) {
+                    break;
+                }
+                boolean already = products.stream().anyMatch(item -> item.get("id").equals(card.get("id")));
+                if (!already) {
+                    products.add(card);
+                }
             }
         }
         String reply = answer.reply();
@@ -233,6 +250,17 @@ public class MiniAdvisorService {
         qdrantPut("/collections/" + collection + "/points?wait=true", Map.of("points", List.of(point)));
     }
 
+    private static Map<Long, Map<String, Object>> topTwo(Map<Long, Map<String, Object>> cards) {
+        Map<Long, Map<String, Object>> top = new LinkedHashMap<>();
+        for (Map.Entry<Long, Map<String, Object>> entry : cards.entrySet()) {
+            if (top.size() >= 2) {
+                break;
+            }
+            top.put(entry.getKey(), entry.getValue());
+        }
+        return top;
+    }
+
     private List<String> search(String name, List<Double> vector, int limit, double threshold) {
         JsonNode root = searchRaw(name, vector, limit, threshold);
         List<String> snippets = new ArrayList<>();
@@ -290,46 +318,37 @@ public class MiniAdvisorService {
         List<Map<String, Object>> messages = new ArrayList<>();
         String system = """
                 你是颐健优选的健康顾问。只提供日常饮食和作息参考，不能诊断，不能开药，不能替代医生或药师。
-                档案里没有的数字不要编。不要提药品，不要说用户正在吃某种药或保健品，不要说按医嘱继续、不要停药、不要加量。
-                推荐商品只能说成可以考虑，不能说成用户已经在吃，也不能说能治疗疾病。回答里可以提到商品名称，不要写价格。
-                只能从候选商品里挑选，把选中的商品编号放进 productIds。没有合适商品时 productIds 为空数组。
-                用通俗口语。不要说档案已保存或已记下。不要编造平台资料。
-                今天是%s。问日期、星期或几号时，用这一天用一句话回答，不要说自己看不到。
-                只返回 JSON：{"reply":"回答","productIds":[1]}
+                档案里没写的结论不要编。不要提药品，不要说用户正在吃某种药或保健品。
+                推荐商品只能说成可以考虑，不能说能治疗。可以提商品名称，不要写价格。
+                只能从候选商品里挑选。健康相关时 productIds 必须正好两件，两件都写进回答。与健康无关时 productIds 为空数组。
+                用通俗口语，回答要短。只返回 JSON：{"reply":"回答","productIds":[1,2]}
+                今天是%s。问日期时用这一天用一句话回答。
                 """.formatted(todayText());
         if (advise) {
             system += """
 
-                    按下面的结构写，语气温和，不恐吓，不要学术腔。全文要短，除开头那句外，每个小标题下面只写两到三句，不要展开原理，不要把同一意思说两遍。
-                    数字只能用档案里已经填写的，没填的说还没填，不要编。
                     第一句必须是：本内容仅健康科普参考，不能替代医院诊断和医生处方。
-                    然后写【身体情况】。只做风险解读，禁止写患有高血压、糖尿病、肥胖症或其他确诊。用在常见参考范围内、偏低、偏高、明显偏高。
-                    体质指数按体重公斤除以身高米的平方：低于18.5偏轻，18.5到23.9是常见范围，24到27.9偏高，28及以上明显偏高。
-                    血压在收缩压低于120且舒张压低于80时说常见范围；收缩压达到140或舒张压达到90时说读数偏高，并建议联系医生，不要说高血压。
-                    空腹血糖3.9到6.1是常见范围，低于3.9偏低，高于6.1偏高；达到7.0时说读数明显偏高，并建议尽快联系医生，不要说糖尿病。
-                    【身体情况】用两句：一句说体质指数、血压、血糖处在什么范围，一句把饮食、睡眠、吸烟、饮酒和这些数连起来。
-                    【饮食习惯建议】写两到三句：少吃什么、优先吃什么、一餐怎么安排，甜食用一句带过。没填的指标不要假装有。
-                    【生活作息&生活方式建议】写两到三句：睡眠怎么调整、烟酒怎么减、每周怎么活动，已填写的血压血糖体重用一句说怎么记。没填的指标不要安排监测。
-                    商品不要单独开一段。饮食相关的商品写进【饮食习惯建议】，作息相关的写进【生活作息&生活方式建议】，全文最多两件，说成可以考虑。不要写价格，不要说已经在吃，不要说能降糖、降压或治疗。没有合适商品就不要提。
+                    【身体情况】两句，只用档案里写好的结论，不要改判，没填的说还没填。禁止写患有高血压、糖尿病、肥胖症。
+                    【饮食习惯建议】两到三句。【生活作息&生活方式建议】两到三句。
+                    商品正好两件，写进上面两段，不要单独成段。
                     """;
         } else {
             system += """
 
-                    有知识库片段时，先回答用户这句话。只有这句话在问饮食、睡眠、作息、烟酒、血压、血糖或日常保养时，才参考档案和片段，不要把档案复述一遍。
-                    问饮食、作息或健康相关时，从候选商品里选一两件，嵌进回答，说成可以考虑，编号放进 productIds。不要写价格，不要说已经在吃，不要说能治疗。
-                    用户问饮食就只谈怎么吃，问作息就只谈睡觉和每天怎么安排。不要把知识库里怎么量血压、怎么记血糖写进去，除非用户问的就是测量或记录。
-                    与健康无关时，回答完就停，productIds 必须是空数组。不要自己写免责声明。
+                    先回答用户这句话。只有在问饮食、睡眠、作息、烟酒、血压、血糖或日常保养时，才用档案结论和知识库片段，不要复述整份档案。
+                    这类问题 productIds 必须正好两件，两件都说成可以考虑。与健康无关时 productIds 必须是空数组，不要写免责声明。
                     """;
         }
         messages.add(Map.of("role", "system", "content", system));
         messages.addAll(historyMessages(history));
         messages.add(Map.of("role", "user", "content", userContent(message, snippets, profile, candidates, advise || healthRelated(message))));
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("model", "deepseek-chat");
+        body.put("model", advisorModel);
         body.put("messages", messages);
         body.put("response_format", Map.of("type", "json_object"));
-        body.put("max_tokens", advise ? 700 : 500);
-        JsonNode root = deepseekPost("/chat/completions", body);
+        body.put("enable_thinking", false);
+        body.put("max_tokens", advise ? 350 : 250);
+        JsonNode root = siliconflowPost("/chat/completions", body);
         String content = messageText(root);
         if (content.isBlank()) {
             log.warn("Advisor model returned empty content, finish={}, message={}",
@@ -338,13 +357,13 @@ public class MiniAdvisorService {
             List<Map<String, Object>> retry = new ArrayList<>();
             retry.add(Map.of("role", "system", "content", """
                     你是健康顾问。只谈日常怎么吃、怎么安排作息，不能诊断，不能说能治疗疾病。
-                    从候选商品里选1到2件，写进回答，说成可以考虑，编号放进 productIds。不要写价格。
-                    只返回 JSON：{"reply":"回答","productIds":[1]}
+                    从候选商品里选两件，写进回答，说成可以考虑，编号放进 productIds。不要写价格。
+                    只返回 JSON：{"reply":"回答","productIds":[1,2]}
                     """));
             retry.add(Map.of("role", "user", "content", userContent(message, snippets, profile, candidates, true)));
             body.put("messages", retry);
-            body.put("max_tokens", 400);
-            root = deepseekPost("/chat/completions", body);
+            body.put("max_tokens", 250);
+            root = siliconflowPost("/chat/completions", body);
             content = messageText(root);
         }
         if (content.isBlank()) {
@@ -454,7 +473,7 @@ public class MiniAdvisorService {
             boolean includeContext
     ) {
         StringBuilder content = new StringBuilder();
-        content.append("问题：").append(clip(message, 1000));
+        content.append("问题：").append(clip(message, 400));
         if (!includeContext) {
             return content.toString();
         }
@@ -475,10 +494,9 @@ public class MiniAdvisorService {
             content.append("\n\n候选商品：");
             for (Map<String, Object> product : candidates.values()) {
                 content.append("\n- 编号 ").append(product.get("id"))
-                        .append("：").append(product.get("name"))
-                        .append("，类目 ").append(product.get("categoryName"));
-                String note = String.valueOf(product.get("note"));
-                if (!note.isBlank()) {
+                        .append("：").append(product.get("name"));
+                String note = clip(String.valueOf(product.get("note")), 40);
+                if (!note.isBlank() && !"null".equals(note)) {
                     content.append("，").append(note);
                 }
             }
@@ -491,14 +509,15 @@ public class MiniAdvisorService {
         if (history == null || history.isEmpty()) {
             return messages;
         }
-        int start = Math.max(0, history.size() - 6);
+        int start = Math.max(0, history.size() - 4);
         for (int i = start; i < history.size(); i++) {
             Map<String, String> turn = history.get(i);
             if (turn == null) {
                 continue;
             }
-            String text = clip(turn.get("text"), 500);
-            if (text.isBlank()) {
+            boolean assistant = "assistant".equals(turn.get("role"));
+            String text = clip(turn.get("text"), assistant ? 100 : 200);
+            if (text.isBlank() || text.startsWith("正在")) {
                 continue;
             }
             String role = "assistant".equals(turn.get("role")) ? "assistant" : "user";
@@ -691,8 +710,7 @@ public class MiniAdvisorService {
                 Map<String, Object> row = rows.get(0);
                 append(profile, "性别", row.get("gender"));
                 append(profile, "年龄", memberAge(memberId));
-                append(profile, "身高厘米", row.get("height_cm"));
-                append(profile, "体重公斤", row.get("weight_kg"));
+                append(profile, "体质指数", bmiText(decimalOrNull(row.get("height_cm")), decimalOrNull(row.get("weight_kg"))));
                 append(profile, "饮食", row.get("diet"));
                 append(profile, "睡眠", row.get("sleep_habit"));
                 append(profile, "吸烟", row.get("smoking"));
@@ -705,7 +723,7 @@ public class MiniAdvisorService {
                     """, memberId);
             if (!pressure.isEmpty()) {
                 Map<String, Object> row = pressure.get(0);
-                append(profile, "最近血压", row.get("systolic") + "/" + row.get("diastolic"));
+                append(profile, "血压", pressureText(intOrNull(row.get("systolic")), intOrNull(row.get("diastolic"))));
             }
             List<Map<String, Object>> glucose = jdbc.queryForList("""
                     SELECT glucose_value, fasting FROM health_measurement
@@ -717,14 +735,70 @@ public class MiniAdvisorService {
                 Object fastingValue = row.get("fasting");
                 boolean fasting = Boolean.TRUE.equals(fastingValue)
                         || (fastingValue instanceof Number number && number.intValue() == 1);
-                String fastingText = fasting ? "空腹" : "非空腹";
-                append(profile, "最近血糖", row.get("glucose_value") + " mmol/L，" + fastingText);
+                append(profile, "血糖", sugarText(decimalOrNull(row.get("glucose_value")), fasting));
             }
         } catch (Exception exception) {
             log.warn("Advisor profile lookup skipped");
             return "";
         }
         return profile.toString().trim();
+    }
+
+    private static String bmiText(BigDecimal heightCm, BigDecimal weightKg) {
+        if (heightCm == null || weightKg == null || heightCm.signum() <= 0) {
+            return null;
+        }
+        BigDecimal meters = heightCm.divide(BigDecimal.valueOf(100), 4, RoundingMode.HALF_UP);
+        BigDecimal bmi = weightKg.divide(meters.multiply(meters), 1, RoundingMode.HALF_UP);
+        if (bmi.compareTo(new BigDecimal("18.5")) < 0) {
+            return "偏轻";
+        }
+        if (bmi.compareTo(new BigDecimal("24")) < 0) {
+            return "在常见范围";
+        }
+        if (bmi.compareTo(new BigDecimal("28")) < 0) {
+            return "偏高";
+        }
+        return "明显偏高";
+    }
+
+    private static String pressureText(Integer systolic, Integer diastolic) {
+        if (systolic == null || diastolic == null) {
+            return null;
+        }
+        if (systolic < 120 && diastolic < 80) {
+            return "在常见范围";
+        }
+        if (systolic >= 140 || diastolic >= 90) {
+            return "读数偏高，建议联系医生";
+        }
+        return "需要留意";
+    }
+
+    private static String sugarText(BigDecimal value, boolean fasting) {
+        if (value == null) {
+            return null;
+        }
+        if (!fasting) {
+            return "这次不是空腹测量，不能按空腹范围判断";
+        }
+        if (value.compareTo(new BigDecimal("3.9")) < 0) {
+            return "偏低";
+        }
+        if (value.compareTo(new BigDecimal("6.1")) <= 0) {
+            return "在常见范围";
+        }
+        if (value.compareTo(new BigDecimal("7.0")) < 0) {
+            return "偏高";
+        }
+        return "读数明显偏高，建议尽快联系医生";
+    }
+
+    private static Integer intOrNull(Object value) {
+        if (value instanceof Number number) {
+            return number.intValue();
+        }
+        return null;
     }
 
     private static void append(StringBuilder profile, String label, Object value) {
@@ -767,6 +841,10 @@ public class MiniAdvisorService {
 
     private JsonNode deepseekPost(String path, Map<String, Object> body) {
         return exchange("健康顾问", deepseek.post().uri(path).header("Authorization", "Bearer " + deepseekKey), body);
+    }
+
+    private JsonNode siliconflowPost(String path, Map<String, Object> body) {
+        return exchange("健康顾问", siliconflow.post().uri(path).header("Authorization", "Bearer " + siliconflowKey), body);
     }
 
     private JsonNode exchange(String name, RestClient.RequestBodySpec spec, Map<String, Object> body) {
@@ -865,11 +943,11 @@ public class MiniAdvisorService {
         if (text.isBlank()) {
             throw new ApiException(400, "请说出要填写的内容");
         }
-        if (deepseekKey.isBlank()) {
+        if (siliconflowKey.isBlank()) {
             throw new ApiException(503, "健康顾问还没有配置");
         }
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("model", "deepseek-chat");
+        body.put("model", advisorModel);
         body.put("messages", List.of(
                 Map.of("role", "system", "content", """
                         从用户的话里提取健康档案，没说到的留空，不要猜测。
@@ -882,11 +960,12 @@ public class MiniAdvisorService {
                         身高、体重只在用户说出数字时填写，单位分别是厘米和公斤。
                         只返回 JSON：{"age":null,"gender":"","heightCm":null,"weightKg":null,"diet":"","sleepHabit":"","smoking":"","drinking":""}
                         """),
-                Map.of("role", "user", "content", clip(text, 500))
+                Map.of("role", "user", "content", clip(text, 200))
         ));
         body.put("response_format", Map.of("type", "json_object"));
-        body.put("max_tokens", 300);
-        JsonNode root = deepseekPost("/chat/completions", body);
+        body.put("enable_thinking", false);
+        body.put("max_tokens", 180);
+        JsonNode root = siliconflowPost("/chat/completions", body);
         String content = root.path("choices").path(0).path("message").path("content").asText("");
         JsonNode node = parseObject(content);
         Map<String, Object> fields = new LinkedHashMap<>();

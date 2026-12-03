@@ -31,6 +31,10 @@ spring:
 emall:
   jwt-secret: ${EMALL_JWT_SECRET:}
   deepseek-api-key: ${EMALL_DEEPSEEK_API_KEY:}
+  siliconflow-api-key: ${EMALL_SILICONFLOW_API_KEY:}
+  siliconflow-base-url: ${EMALL_SILICONFLOW_BASE_URL:https://api.siliconflow.cn/v1}
+  advisor-chat-model: ${EMALL_ADVISOR_CHAT_MODEL:XingChenAGI/Xing4.1-Preview}
+  product-assistant-model: ${EMALL_PRODUCT_ASSISTANT_MODEL:XingChenAGI/Xing4.1-Preview}
   qdrant-url: ${EMALL_QDRANT_URL:http://218.60.95.37:6333}
   qdrant-api-key: ${EMALL_QDRANT_API_KEY:}
   ollama-url: ${EMALL_OLLAMA_URL:http://218.60.95.37:11434}

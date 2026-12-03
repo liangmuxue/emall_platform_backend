@@ -80,6 +80,7 @@ public final class AccessCatalog {
             new Prefix("/settlements", "finance"),
             new Prefix("/members", "members"),
             new Prefix("/contents", "rules"),
+            new Prefix("/content-files", "rules"),
             new Prefix("/reviews", "audits"),
             new Prefix("/tickets", "service")
     );

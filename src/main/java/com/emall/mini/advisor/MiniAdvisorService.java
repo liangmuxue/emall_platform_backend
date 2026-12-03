@@ -850,19 +850,29 @@ public class MiniAdvisorService {
     private JsonNode exchange(String name, RestClient.RequestBodySpec spec, Map<String, Object> body) {
         try {
             String response = spec.contentType(MediaType.APPLICATION_JSON)
+                    .accept(MediaType.APPLICATION_JSON, MediaType.ALL)
                     .body(body)
-                    .retrieve()
-                    .body(String.class);
-            return json.readTree(response == null ? "{}" : response);
-        } catch (RestClientResponseException exception) {
-            log.warn("{} request failed: {} {}", name, exception.getStatusCode().value(), clip(exception.getResponseBodyAsString(), 180));
-            if ("健康顾问".equals(name) && exception.getStatusCode().value() == 402) {
-                throw new ApiException(502, "健康顾问的对话额度不足");
-            }
-            throw new ApiException(502, "健康顾问暂时不能回答");
+                    .exchange((request, res) -> {
+                        byte[] bytes = res.getBody().readAllBytes();
+                        String text = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+                        int status = res.getStatusCode().value();
+                        if (status >= 400) {
+                            log.warn("{} request failed: {} {}", name, status, clip(text, 180));
+                            if ("健康顾问".equals(name) && status == 402) {
+                                throw new ApiException(502, "健康顾问的对话额度不足");
+                            }
+                            throw new ApiException(502, "健康顾问暂时不能回答");
+                        }
+                        return text;
+                    });
+            return json.readTree(response == null || response.isBlank() ? "{}" : response);
         } catch (ApiException exception) {
             throw exception;
         } catch (Exception exception) {
+            Throwable cause = exception.getCause() == null ? exception : exception.getCause();
+            if (cause instanceof ApiException apiException) {
+                throw apiException;
+            }
             log.warn("{} request failed: {}", name, exception.toString());
             throw new ApiException(502, "健康顾问暂时不能回答");
         }

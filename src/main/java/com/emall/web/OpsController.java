@@ -11,7 +11,6 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -60,36 +59,6 @@ public class OpsController {
             item.put("createdAt", String.valueOf(rs.getTimestamp("created_at")).substring(0, 16));
             return item;
         }, id));
-    }
-
-    @GetMapping("/api/platform/contents")
-    public ApiResponse<List<Map<String, Object>>> contents() {
-        return ApiResponse.ok(jdbc.query("""
-                SELECT id, article_type, title, summary, status, start_at, published_at
-                FROM content_article ORDER BY id DESC
-                """, (rs, row) -> {
-            Map<String, Object> item = new LinkedHashMap<>();
-            item.put("id", rs.getLong("id"));
-            item.put("type", rs.getString("article_type"));
-            item.put("typeName", typeName(rs.getString("article_type")));
-            item.put("title", rs.getString("title"));
-            item.put("summary", rs.getString("summary"));
-            item.put("status", rs.getString("status"));
-            item.put("startAt", rs.getTimestamp("start_at") == null ? "" : String.valueOf(rs.getTimestamp("start_at")).substring(0, 16));
-            return item;
-        }));
-    }
-
-    @PostMapping("/api/platform/contents")
-    public ApiResponse<List<Map<String, Object>>> createContent(@RequestBody ContentBody body) {
-        String title = required(body.title(), "请填写标题");
-        String type = required(body.type(), "请选择类型");
-        jdbc.update("""
-                INSERT INTO content_article
-                (article_type, title, summary, content_html, start_at, status, published_at, created_by)
-                VALUES (?, ?, ?, ?, ?, 'PUBLISHED', NOW(), (SELECT id FROM platform_account ORDER BY id LIMIT 1))
-                """, type, title, blank(body.summary()), blank(body.content()) == null ? "<p></p>" : body.content(), blank(body.startAt()));
-        return contents();
     }
 
     @GetMapping("/api/platform/reviews")
@@ -203,17 +172,6 @@ public class OpsController {
         };
     }
 
-    private static String typeName(String type) {
-        return switch (type == null ? "" : type) {
-            case "VIDEO" -> "科普视频";
-            case "LIVE" -> "直播";
-            case "TOPIC" -> "专题";
-            case "POINTS_ACTIVITY" -> "积分活动";
-            case "NOTICE" -> "公告";
-            default -> type;
-        };
-    }
-
     private static String mask(String mobile) {
         if (mobile == null || mobile.length() < 7) {
             return mobile == null ? "" : mobile;
@@ -221,17 +179,4 @@ public class OpsController {
         return mobile.substring(0, 3) + "****" + mobile.substring(mobile.length() - 4);
     }
 
-    private static String required(String value, String message) {
-        if (value == null || value.isBlank()) {
-            throw new ApiException(400, message);
-        }
-        return value.trim();
-    }
-
-    private static String blank(String value) {
-        return value == null || value.isBlank() ? null : value.trim();
-    }
-
-    public record ContentBody(String type, String title, String summary, String content, String startAt) {
-    }
 }

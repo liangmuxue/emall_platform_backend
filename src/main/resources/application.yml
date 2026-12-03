@@ -25,8 +25,8 @@ spring:
       mode: never
   servlet:
     multipart:
-      max-file-size: 20MB
-      max-request-size: 80MB
+      max-file-size: 200MB
+      max-request-size: 220MB
 
 emall:
   jwt-secret: ${EMALL_JWT_SECRET:}

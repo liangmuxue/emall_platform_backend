@@ -65,7 +65,12 @@ public class MiniTradeController {
         return ApiResponse.ok(jdbc.query("""
                 SELECT o.id, o.order_no, o.order_status, o.payable_amount, o.fulfillment_mode, o.pickup_code, o.created_at,
                        (SELECT product_name_snapshot FROM sales_order_item WHERE order_id = o.id ORDER BY id LIMIT 1) product_name,
-                       (SELECT SUM(quantity) FROM sales_order_item WHERE order_id = o.id) quantity
+                       (SELECT SUM(quantity) FROM sales_order_item WHERE order_id = o.id) quantity,
+                       (o.order_status = 'COMPLETED' AND NOT EXISTS (
+                           SELECT 1 FROM point_ledger p
+                           WHERE p.member_id = o.member_id AND p.change_type = 'REVIEW'
+                             AND p.related_no = o.order_no AND p.change_points > 0
+                       )) can_review
                 FROM sales_order o
                 WHERE o.member_id = ?
                 ORDER BY o.id DESC
@@ -81,6 +86,7 @@ public class MiniTradeController {
             item.put("fulfillmentMode", rs.getString("fulfillment_mode"));
             item.put("pickupCode", rs.getString("pickup_code") == null ? "" : rs.getString("pickup_code"));
             item.put("createdAt", String.valueOf(rs.getTimestamp("created_at")).substring(0, 16));
+            item.put("canReview", rs.getInt("can_review") == 1);
             return item;
         }, MemberContext.id()));
     }

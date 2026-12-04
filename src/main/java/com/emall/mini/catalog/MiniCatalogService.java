@@ -6,13 +6,20 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import com.emall.api.ApiException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 @Service
 public class MiniCatalogService {
+
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final Pattern SERVICE_ITEM = Pattern.compile("(?is)<li[^>]*>(.*?)</li>");
 
     private final JdbcTemplate jdbc;
 
@@ -277,18 +284,49 @@ public class MiniCatalogService {
         };
     }
 
-    private static List<String> services(String json) {
-        if (json == null || json.isBlank()) {
+    private static List<String> services(String raw) {
+        if (raw == null || raw.isBlank()) {
             return List.of("正品保证", "精挑细选", "售后无忧");
         }
-        String text = json.replace("[", "").replace("]", "").replace("\"", "");
-        List<String> items = new ArrayList<>();
-        for (String part : text.split(",")) {
-            if (!part.isBlank()) {
-                items.add(part.trim());
+        try {
+            JsonNode node = JSON.readTree(raw);
+            if (node.isArray()) {
+                List<String> items = new ArrayList<>();
+                for (JsonNode item : node) {
+                    addService(items, item.asText(""));
+                }
+                return items.isEmpty() ? List.of("正品保证", "精挑细选", "售后无忧") : items;
             }
+            if (node.isObject()) {
+                return serviceLines(node.path("html").asText(""));
+            }
+        } catch (Exception ignored) {
+            return List.of("正品保证", "精挑细选", "售后无忧");
         }
-        return items.isEmpty() ? List.of("正品保证", "精挑细选", "售后无忧") : items;
+        return List.of();
+    }
+
+    private static List<String> serviceLines(String html) {
+        List<String> items = new ArrayList<>();
+        if (html == null || html.isBlank()) {
+            return items;
+        }
+        Matcher matcher = SERVICE_ITEM.matcher(html);
+        while (matcher.find()) {
+            addService(items, matcher.group(1));
+        }
+        if (items.isEmpty()) {
+            addService(items, html);
+        }
+        return items;
+    }
+
+    private static void addService(List<String> items, String html) {
+        String text = html.replaceAll("<[^>]+>", " ").replace("&nbsp;", " ").replaceAll("\\s+", " ").trim();
+        if (text.isEmpty() || text.contains("specImages") || text.contains("{html")) {
+            return;
+        }
+        items.add(text);
     }
 
     private static String plain(String html) {

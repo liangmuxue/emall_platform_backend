@@ -17,6 +17,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.emall.api.ApiException;
 import com.emall.auth.Session;
 import com.emall.mini.advisor.MiniAdvisorService;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -526,50 +527,101 @@ public class CatalogService {
     }
 
     private void replaceSkus(long spuId, List<SkuDraft> specs) {
-        jdbc.update("UPDATE product_sku SET parent_sku_id = NULL WHERE spu_id = ?", spuId);
         List<Long> oldIds = jdbc.query("SELECT id FROM product_sku WHERE spu_id = ?", (rs, row) -> rs.getLong("id"), spuId);
-        if (!oldIds.isEmpty()) {
-            String marks = "?,".repeat(oldIds.size());
-            marks = marks.substring(0, marks.length() - 1);
-            jdbc.update("DELETE FROM inventory_stock WHERE sku_id IN (" + marks + ")", oldIds.toArray());
-            jdbc.update("DELETE FROM product_sku WHERE spu_id = ?", spuId);
-        }
+        Set<Long> oldSet = new HashSet<>(oldIds);
+        jdbc.update("UPDATE product_sku SET parent_sku_id = NULL WHERE spu_id = ?", spuId);
         Map<String, Long> saved = new LinkedHashMap<>();
         int sort = 0;
         for (SkuDraft spec : specs) {
-            Long parentId = spec.parentKey() == null || spec.parentKey().isBlank() ? null : saved.get(spec.parentKey());
-            GeneratedKeyHolder keys = new GeneratedKeyHolder();
-            int currentSort = sort++;
-            jdbc.update(connection -> {
-                var statement = connection.prepareStatement("""
-                        INSERT INTO product_sku (spu_id, parent_sku_id, sku_no, sku_name, sort_no, unit_name, sale_price, market_price, member_price, main_image_url, status)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ENABLED')
-                        """, new String[]{"id"});
-                statement.setLong(1, spuId);
-                if (parentId == null) {
-                    statement.setObject(2, null);
-                } else {
-                    statement.setLong(2, parentId);
-                }
-                statement.setString(3, "SK" + System.nanoTime());
-                statement.setString(4, spec.skuName());
-                statement.setInt(5, currentSort);
-                statement.setString(6, spec.unitName());
-                statement.setBigDecimal(7, spec.salePrice());
-                statement.setBigDecimal(8, spec.marketPrice());
-                statement.setBigDecimal(9, spec.memberPrice());
-                statement.setString(10, blankToNull(spec.imageUrl()));
-                return statement;
-            }, keys);
-            long skuId = keys.getKey().longValue();
-            saved.put(spec.key(), skuId);
-            if (spec.stock() != null) {
-                jdbc.update(
-                        "INSERT INTO inventory_stock (sku_id, available_qty, locked_qty, warning_qty) VALUES (?, ?, 0, 0)",
-                        skuId,
-                        spec.stock()
-                );
+            Long existing = existingSkuId(spec.key(), oldSet);
+            long skuId = existing == null ? insertSku(spuId, spec, sort) : existing;
+            if (existing != null) {
+                jdbc.update("""
+                        UPDATE product_sku
+                        SET sku_name = ?, sort_no = ?, unit_name = ?, sale_price = ?, market_price = ?,
+                            member_price = ?, main_image_url = ?, status = 'ENABLED'
+                        WHERE id = ? AND spu_id = ?
+                        """, spec.skuName(), sort, spec.unitName(), spec.salePrice(), spec.marketPrice(),
+                        spec.memberPrice(), blankToNull(spec.imageUrl()), skuId, spuId);
             }
+            saved.put(spec.key(), skuId);
+            writeStock(skuId, spec.stock());
+            sort++;
+        }
+        for (SkuDraft spec : specs) {
+            Long parentId = spec.parentKey() == null || spec.parentKey().isBlank() ? null : saved.get(spec.parentKey());
+            jdbc.update(
+                    "UPDATE product_sku SET parent_sku_id = ? WHERE id = ? AND spu_id = ?",
+                    parentId,
+                    saved.get(spec.key()),
+                    spuId
+            );
+        }
+        oldSet.removeAll(saved.values());
+        if (oldSet.isEmpty()) {
+            return;
+        }
+        List<Long> removed = new ArrayList<>(oldSet);
+        String marks = "?,".repeat(removed.size());
+        marks = marks.substring(0, marks.length() - 1);
+        jdbc.update("DELETE FROM inventory_stock WHERE sku_id IN (" + marks + ")", removed.toArray());
+        Object[] args = new Object[removed.size() + 1];
+        args[0] = spuId;
+        for (int i = 0; i < removed.size(); i++) {
+            args[i + 1] = removed.get(i);
+        }
+        try {
+            jdbc.update("DELETE FROM product_sku WHERE spu_id = ? AND id IN (" + marks + ")", args);
+        } catch (DataIntegrityViolationException exception) {
+            throw new ApiException(400, "有规格已参加营销活动或被订单使用，不能删除。请保留原规格后再保存。");
+        }
+    }
+
+    private long insertSku(long spuId, SkuDraft spec, int sort) {
+        GeneratedKeyHolder keys = new GeneratedKeyHolder();
+        jdbc.update(connection -> {
+            var statement = connection.prepareStatement("""
+                    INSERT INTO product_sku (spu_id, parent_sku_id, sku_no, sku_name, sort_no, unit_name, sale_price, market_price, member_price, main_image_url, status)
+                    VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 'ENABLED')
+                    """, new String[]{"id"});
+            statement.setLong(1, spuId);
+            statement.setString(2, "SK" + System.nanoTime());
+            statement.setString(3, spec.skuName());
+            statement.setInt(4, sort);
+            statement.setString(5, spec.unitName());
+            statement.setBigDecimal(6, spec.salePrice());
+            statement.setBigDecimal(7, spec.marketPrice());
+            statement.setBigDecimal(8, spec.memberPrice());
+            statement.setString(9, blankToNull(spec.imageUrl()));
+            return statement;
+        }, keys);
+        return keys.getKey().longValue();
+    }
+
+    private void writeStock(long skuId, Integer stock) {
+        if (stock == null) {
+            jdbc.update("DELETE FROM inventory_stock WHERE sku_id = ?", skuId);
+            return;
+        }
+        int updated = jdbc.update("UPDATE inventory_stock SET available_qty = ? WHERE sku_id = ?", stock, skuId);
+        if (updated == 0) {
+            jdbc.update(
+                    "INSERT INTO inventory_stock (sku_id, available_qty, locked_qty, warning_qty) VALUES (?, ?, 0, 0)",
+                    skuId,
+                    stock
+            );
+        }
+    }
+
+    private static Long existingSkuId(String key, Set<Long> oldIds) {
+        if (key == null || key.isBlank()) {
+            return null;
+        }
+        try {
+            long id = Long.parseLong(key);
+            return oldIds.contains(id) ? id : null;
+        } catch (NumberFormatException exception) {
+            return null;
         }
     }
 

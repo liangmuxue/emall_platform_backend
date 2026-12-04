@@ -18,7 +18,7 @@ import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.text.PDFTextStripper;
 
 import com.emall.api.ApiException;
-import com.emall.config.FileStorageConfig;
+import com.emall.config.ObjectFileStorage;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -85,7 +85,7 @@ public class ProductAssistantService {
             """;
 
     private final ObjectMapper json;
-    private final FileStorageConfig storage;
+    private final ObjectFileStorage storage;
     private final RestClient deepseek;
     private final RestClient siliconflow;
     private final String apiKey;
@@ -94,7 +94,7 @@ public class ProductAssistantService {
 
     public ProductAssistantService(
             ObjectMapper json,
-            FileStorageConfig storage,
+            ObjectFileStorage storage,
             @Value("${emall.deepseek-api-key:}") String apiKey,
             @Value("${emall.siliconflow-api-key:}") String siliconflowKey,
             @Value("${emall.siliconflow-base-url:https://api.siliconflow.cn/v1}") String siliconflowBaseUrl,
@@ -489,10 +489,14 @@ public class ProductAssistantService {
 
     private String storePicture(HttpServletRequest request, Picture picture) {
         try {
-            java.nio.file.Files.createDirectories(storage.uploadDir());
             String stored = java.util.UUID.randomUUID() + picture.extension();
-            java.nio.file.Files.write(storage.uploadDir().resolve(stored), picture.bytes());
-            return request.getScheme() + "://" + request.getServerName() + ":" + request.getServerPort() + "/files/" + stored;
+            return storage.store(
+                    request,
+                    stored,
+                    new java.io.ByteArrayInputStream(picture.bytes()),
+                    picture.bytes().length,
+                    mime(picture.extension())
+            );
         } catch (Exception exception) {
             log.warn("Saving assistant image failed");
             return null;

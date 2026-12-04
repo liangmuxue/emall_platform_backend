@@ -194,9 +194,10 @@ public class MiniCatalogService {
 
     private List<Map<String, Object>> skus(long spuId) {
         return jdbc.query("""
-                SELECT k.id, k.sku_name, k.unit_name, k.sale_price, k.market_price, k.member_price,
-                       IFNULL(st.available_qty, 0) stock
+                SELECT k.id, k.sku_name, k.unit_name, k.main_image_url, k.parent_sku_id, p.sku_name parent_name,
+                       k.sale_price, k.market_price, k.member_price, IFNULL(st.available_qty, 0) stock
                 FROM product_sku k
+                LEFT JOIN product_sku p ON p.id = k.parent_sku_id
                 LEFT JOIN inventory_stock st ON st.sku_id = k.id
                 WHERE k.spu_id = ? AND k.status = 'ENABLED' AND k.sale_price IS NOT NULL
                   AND NOT EXISTS (SELECT 1 FROM product_sku child WHERE child.parent_sku_id = k.id)
@@ -209,6 +210,9 @@ public class MiniCatalogService {
             item.put("id", rs.getLong("id"));
             item.put("name", rs.getString("sku_name"));
             item.put("unitName", blank(rs.getString("unit_name")));
+            item.put("imageUrl", blank(rs.getString("main_image_url")));
+            item.put("parentId", rs.getObject("parent_sku_id") == null ? null : rs.getLong("parent_sku_id"));
+            item.put("parentName", blank(rs.getString("parent_name")));
             item.put("price", price);
             item.put("marketPrice", price.compareTo(sale) < 0 ? sale : money(rs.getBigDecimal("market_price")));
             item.put("stock", rs.getInt("stock"));

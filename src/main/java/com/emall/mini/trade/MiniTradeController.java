@@ -56,8 +56,15 @@ public class MiniTradeController {
 
     @PutMapping("/api/c/cart/items/{id}")
     public ApiResponse<Map<String, Object>> update(@PathVariable long id, @RequestBody CartBody body) {
-        int quantity = body == null || body.quantity() == null ? 1 : body.quantity();
-        return ApiResponse.ok(cart.update(MemberContext.id(), id, quantity));
+        if (body == null) {
+            throw new ApiException(400, "参数无效");
+        }
+        return ApiResponse.ok(cart.update(MemberContext.id(), id, body.quantity(), body.selected()));
+    }
+
+    @PutMapping("/api/c/cart/selection")
+    public ApiResponse<Map<String, Object>> selectAll(@RequestBody SelectionBody body) {
+        return ApiResponse.ok(cart.selectAll(MemberContext.id(), body != null && Boolean.TRUE.equals(body.selected())));
     }
 
     @GetMapping("/api/c/orders")
@@ -126,25 +133,46 @@ public class MiniTradeController {
             }
             goods = ((BigDecimal) current.get("total")).setScale(2, RoundingMode.HALF_UP);
         }
-        Map<String, Object> address = address(memberId);
+        String fulfillment = body != null && "SELF_PICKUP".equals(body.fulfillmentMode()) ? "SELF_PICKUP" : "EXPRESS";
+        Long pickupPointId = null;
+        String consignee;
+        if ("SELF_PICKUP".equals(fulfillment)) {
+            if (body == null || body.pickupPointId() == null) {
+                throw new ApiException(400, "请选择自提点");
+            }
+            Map<String, Object> point = pickupPoint(body.pickupPointId());
+            Map<String, Object> member = memberContact(memberId);
+            pickupPointId = body.pickupPointId();
+            consignee = "{\"name\":\"" + json(point.get("name")) + "\",\"pickup\":\"" + json(point.get("address"))
+                    + "\",\"mobile\":\"" + json(member.get("mobile")) + "\"}";
+        } else {
+            Map<String, Object> address = address(memberId, body == null ? null : body.addressId());
+            consignee = "{\"name\":\"" + json(address.get("name")) + "\",\"mobile\":\"" + json(address.get("mobile"))
+                    + "\",\"address\":\"" + json(address.get("address")) + "\"}";
+        }
         long shopId = shopOf(items.get(0));
         String orderNo = "YJ" + System.currentTimeMillis();
-        String consignee = "{\"name\":\"" + json(address.get("name")) + "\",\"mobile\":\"" + json(address.get("mobile"))
-                + "\",\"address\":\"" + json(address.get("address")) + "\"}";
+        Long pointId = pickupPointId;
         GeneratedKeyHolder keys = new GeneratedKeyHolder();
         jdbc.update(connection -> {
             var statement = connection.prepareStatement("""
                     INSERT INTO sales_order
-                    (order_no, member_id, shop_id, fulfillment_mode, consignee_snapshot_json,
+                    (order_no, member_id, shop_id, fulfillment_mode, pickup_point_id, consignee_snapshot_json,
                      goods_amount, payable_amount, order_status, payment_status)
-                    VALUES (?, ?, ?, 'EXPRESS', ?, ?, ?, 'PENDING_PAY', 'UNPAID')
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_PAY', 'UNPAID')
                     """, new String[]{"id"});
             statement.setString(1, orderNo);
             statement.setLong(2, memberId);
             statement.setLong(3, shopId);
-            statement.setString(4, consignee);
-            statement.setBigDecimal(5, goods);
-            statement.setBigDecimal(6, goods);
+            statement.setString(4, fulfillment);
+            if (pointId == null) {
+                statement.setNull(5, java.sql.Types.BIGINT);
+            } else {
+                statement.setLong(5, pointId);
+            }
+            statement.setString(6, consignee);
+            statement.setBigDecimal(7, goods);
+            statement.setBigDecimal(8, goods);
             return statement;
         }, keys);
         Number key = keys.getKey();
@@ -278,22 +306,65 @@ public class MiniTradeController {
         return ((Number) sku.get("shopId")).longValue();
     }
 
-    private Map<String, Object> address(long memberId) {
-        List<Map<String, Object>> rows = jdbc.query("""
-                SELECT receiver_name, receiver_mobile, province, city, district, detail_address
-                FROM member_address
-                WHERE member_id = ? AND status = 'ENABLED'
-                ORDER BY is_default DESC, id
-                LIMIT 1
-                """, (rs, row) -> {
-            Map<String, Object> item = new LinkedHashMap<>();
-            item.put("name", rs.getString("receiver_name"));
-            item.put("mobile", rs.getString("receiver_mobile"));
-            item.put("address", rs.getString("province") + rs.getString("city") + rs.getString("district") + rs.getString("detail_address"));
-            return item;
-        }, memberId);
+    private Map<String, Object> address(long memberId, Long addressId) {
+        List<Map<String, Object>> rows;
+        if (addressId != null && addressId > 0) {
+            rows = jdbc.query("""
+                    SELECT receiver_name, receiver_mobile, province, city, district, detail_address
+                    FROM member_address
+                    WHERE id = ? AND member_id = ? AND status = 'ENABLED'
+                    LIMIT 1
+                    """, (rs, row) -> addressRow(rs), addressId, memberId);
+        } else {
+            rows = jdbc.query("""
+                    SELECT receiver_name, receiver_mobile, province, city, district, detail_address
+                    FROM member_address
+                    WHERE member_id = ? AND status = 'ENABLED'
+                    ORDER BY is_default DESC, id
+                    LIMIT 1
+                    """, (rs, row) -> addressRow(rs), memberId);
+        }
         if (rows.isEmpty()) {
             throw new ApiException(400, "请先添加收货地址");
+        }
+        return rows.get(0);
+    }
+
+    private static Map<String, Object> addressRow(java.sql.ResultSet rs) throws java.sql.SQLException {
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("name", rs.getString("receiver_name"));
+        item.put("mobile", rs.getString("receiver_mobile"));
+        item.put("address", rs.getString("province") + rs.getString("city") + rs.getString("district") + rs.getString("detail_address"));
+        return item;
+    }
+
+    private Map<String, Object> pickupPoint(long pointId) {
+        List<Map<String, Object>> rows = jdbc.query("""
+                SELECT point_name, address FROM pickup_point
+                WHERE id = ? AND status = 'ENABLED'
+                """, (rs, row) -> {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("name", rs.getString("point_name"));
+            item.put("address", rs.getString("address"));
+            return item;
+        }, pointId);
+        if (rows.isEmpty()) {
+            throw new ApiException(400, "自提点不可用");
+        }
+        return rows.get(0);
+    }
+
+    private Map<String, Object> memberContact(long memberId) {
+        List<Map<String, Object>> rows = jdbc.query(
+                "SELECT mobile, nickname FROM member_account WHERE id = ?",
+                (rs, row) -> Map.of(
+                        "mobile", rs.getString("mobile") == null ? "" : rs.getString("mobile"),
+                        "nickname", rs.getString("nickname") == null ? "" : rs.getString("nickname")
+                ),
+                memberId
+        );
+        if (rows.isEmpty()) {
+            return Map.of("mobile", "", "nickname", "");
         }
         return rows.get(0);
     }
@@ -316,9 +387,12 @@ public class MiniTradeController {
         };
     }
 
-    public record CartBody(Long skuId, Integer quantity) {
+    public record CartBody(Long skuId, Integer quantity, Boolean selected) {
     }
 
-    public record OrderBody(Long skuId, Integer quantity) {
+    public record SelectionBody(Boolean selected) {
+    }
+
+    public record OrderBody(Long skuId, Integer quantity, String fulfillmentMode, Long addressId, Long pickupPointId) {
     }
 }

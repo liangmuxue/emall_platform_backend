@@ -1,7 +1,6 @@
 package com.emall.web;
 
 import java.io.IOException;
-import java.nio.file.Files;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -9,7 +8,7 @@ import java.util.UUID;
 
 import com.emall.api.ApiException;
 import com.emall.api.ApiResponse;
-import com.emall.config.FileStorageConfig;
+import com.emall.config.ObjectFileStorage;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -22,9 +21,9 @@ public class UploadController {
     private static final long MAX_BYTES = 5L * 1024 * 1024;
     private static final Set<String> TYPES = Set.of("image/jpeg", "image/png", "image/webp");
 
-    private final FileStorageConfig storage;
+    private final ObjectFileStorage storage;
 
-    public UploadController(FileStorageConfig storage) {
+    public UploadController(ObjectFileStorage storage) {
         this.storage = storage;
     }
 
@@ -46,10 +45,8 @@ public class UploadController {
             case "image/webp" -> ".webp";
             default -> ".jpg";
         };
-        Files.createDirectories(storage.uploadDir());
         String name = UUID.randomUUID() + extension;
-        file.transferTo(storage.uploadDir().resolve(name));
-        String url = request.getScheme() + "://" + request.getServerName() + ":" + request.getServerPort() + "/files/" + name;
+        String url = storage.store(request, name, file.getInputStream(), file.getSize(), type);
         Map<String, String> body = new LinkedHashMap<>();
         body.put("url", url);
         return ApiResponse.ok(body);

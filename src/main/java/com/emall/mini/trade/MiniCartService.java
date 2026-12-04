@@ -54,9 +54,11 @@ public class MiniCartService {
         }, memberId);
         BigDecimal total = BigDecimal.ZERO;
         int count = 0;
+        int pieceCount = 0;
         for (Map<String, Object> item : items) {
+            int quantity = ((Number) item.get("quantity")).intValue();
+            pieceCount += quantity;
             if (Boolean.TRUE.equals(item.get("selected"))) {
-                int quantity = ((Number) item.get("quantity")).intValue();
                 total = total.add(((BigDecimal) item.get("price")).multiply(BigDecimal.valueOf(quantity)));
                 count += quantity;
             }
@@ -64,6 +66,7 @@ public class MiniCartService {
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("items", items);
         data.put("count", count);
+        data.put("pieceCount", pieceCount);
         data.put("total", total);
         return data;
     }
@@ -104,24 +107,51 @@ public class MiniCartService {
     }
 
     @Transactional
-    public Map<String, Object> update(long memberId, long itemId, int quantity) {
-        if (quantity < 1) {
-            jdbc.update("""
-                    DELETE i FROM shopping_cart_item i
-                    JOIN shopping_cart c ON c.id = i.cart_id
-                    WHERE i.id = ? AND c.member_id = ?
-                    """, itemId, memberId);
-            return cart(memberId);
+    public Map<String, Object> update(long memberId, long itemId, Integer quantity, Boolean selected) {
+        if (quantity == null && selected == null) {
+            throw new ApiException(400, "参数无效");
         }
-        int updated = jdbc.update("""
+        if (quantity != null) {
+            if (quantity < 1) {
+                jdbc.update("""
+                        DELETE i FROM shopping_cart_item i
+                        JOIN shopping_cart c ON c.id = i.cart_id
+                        WHERE i.id = ? AND c.member_id = ?
+                        """, itemId, memberId);
+                return cart(memberId);
+            }
+            int updated = jdbc.update("""
+                    UPDATE shopping_cart_item i
+                    JOIN shopping_cart c ON c.id = i.cart_id
+                    SET i.quantity = ?
+                    WHERE i.id = ? AND c.member_id = ?
+                    """, quantity, itemId, memberId);
+            if (updated == 0) {
+                throw new ApiException(404, "购物车里没有这件商品");
+            }
+        }
+        if (selected != null) {
+            int updated = jdbc.update("""
+                    UPDATE shopping_cart_item i
+                    JOIN shopping_cart c ON c.id = i.cart_id
+                    SET i.selected = ?
+                    WHERE i.id = ? AND c.member_id = ?
+                    """, selected ? 1 : 0, itemId, memberId);
+            if (updated == 0) {
+                throw new ApiException(404, "购物车里没有这件商品");
+            }
+        }
+        return cart(memberId);
+    }
+
+    @Transactional
+    public Map<String, Object> selectAll(long memberId, boolean selected) {
+        jdbc.update("""
                 UPDATE shopping_cart_item i
                 JOIN shopping_cart c ON c.id = i.cart_id
-                SET i.quantity = ?
-                WHERE i.id = ? AND c.member_id = ?
-                """, quantity, itemId, memberId);
-        if (updated == 0) {
-            throw new ApiException(404, "购物车里没有这件商品");
-        }
+                SET i.selected = ?
+                WHERE c.member_id = ?
+                """, selected ? 1 : 0, memberId);
         return cart(memberId);
     }
 

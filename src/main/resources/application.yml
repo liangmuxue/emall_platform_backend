@@ -38,6 +38,10 @@ emall:
   qdrant-url: ${EMALL_QDRANT_URL:http://218.60.95.37:6333}
   qdrant-api-key: ${EMALL_QDRANT_API_KEY:}
   ollama-url: ${EMALL_OLLAMA_URL:http://218.60.95.37:11434}
+  oss-endpoint: ${EMALL_OSS_ENDPOINT:}
+  oss-bucket: ${EMALL_OSS_BUCKET:}
+  oss-access-key-id: ${EMALL_OSS_ACCESS_KEY_ID:}
+  oss-access-key-secret: ${EMALL_OSS_ACCESS_KEY_SECRET:}
   advisor-embed-model: bge-m3
   advisor-collection: health_knowledge
   advisor-product-collection: product_advice

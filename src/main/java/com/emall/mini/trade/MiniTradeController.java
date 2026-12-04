@@ -93,18 +93,40 @@ public class MiniTradeController {
 
     @PostMapping("/api/c/orders")
     @Transactional
-    public ApiResponse<Map<String, Object>> place() {
+    public ApiResponse<Map<String, Object>> place(@RequestBody(required = false) OrderBody body) {
         long memberId = MemberContext.id();
-        Map<String, Object> current = cart.cart(memberId);
-        @SuppressWarnings("unchecked")
-        List<Map<String, Object>> items = ((List<Map<String, Object>>) current.get("items")).stream()
-                .filter(item -> Boolean.TRUE.equals(item.get("selected")))
-                .toList();
-        if (items.isEmpty()) {
-            throw new ApiException(400, "请先选择商品");
+        List<Map<String, Object>> items;
+        BigDecimal goods;
+        boolean fromCart = body == null || body.skuId() == null;
+        if (!fromCart) {
+            int quantity = body.quantity() == null ? 1 : body.quantity();
+            if (quantity < 1) {
+                throw new ApiException(400, "数量至少为 1");
+            }
+            Map<String, Object> sku = catalog.pricedSku(body.skuId());
+            int stock = ((Number) sku.get("stock")).intValue();
+            if (quantity > stock) {
+                throw new ApiException(400, sku.get("name") + " 库存不足");
+            }
+            BigDecimal price = ((BigDecimal) sku.get("price")).setScale(2, RoundingMode.HALF_UP);
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("skuId", body.skuId());
+            item.put("quantity", quantity);
+            items = List.of(item);
+            goods = price.multiply(BigDecimal.valueOf(quantity)).setScale(2, RoundingMode.HALF_UP);
+        } else {
+            Map<String, Object> current = cart.cart(memberId);
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> selected = ((List<Map<String, Object>>) current.get("items")).stream()
+                    .filter(item -> Boolean.TRUE.equals(item.get("selected")))
+                    .toList();
+            items = selected;
+            if (items.isEmpty()) {
+                throw new ApiException(400, "请先选择商品");
+            }
+            goods = ((BigDecimal) current.get("total")).setScale(2, RoundingMode.HALF_UP);
         }
         Map<String, Object> address = address(memberId);
-        BigDecimal goods = ((BigDecimal) current.get("total")).setScale(2, RoundingMode.HALF_UP);
         long shopId = shopOf(items.get(0));
         String orderNo = "YJ" + System.currentTimeMillis();
         String consignee = "{\"name\":\"" + json(address.get("name")) + "\",\"mobile\":\"" + json(address.get("mobile"))
@@ -146,11 +168,13 @@ public class MiniTradeController {
                     sku.get("name"), "{\"name\":\"" + json(sku.get("skuName")) + "\"}", sku.get("unitName"),
                     price, quantity, price.multiply(BigDecimal.valueOf(quantity)),
                     sku.get("pointsZone") == null || String.valueOf(sku.get("pointsZone")).isBlank() ? 0 : 1);
-            jdbc.update("""
-                    DELETE i FROM shopping_cart_item i
-                    JOIN shopping_cart c ON c.id = i.cart_id
-                    WHERE i.id = ? AND c.member_id = ?
-                    """, ((Number) item.get("id")).longValue(), memberId);
+            if (fromCart) {
+                jdbc.update("""
+                        DELETE i FROM shopping_cart_item i
+                        JOIN shopping_cart c ON c.id = i.cart_id
+                        WHERE i.id = ? AND c.member_id = ?
+                        """, ((Number) item.get("id")).longValue(), memberId);
+            }
         }
         jdbc.update("""
                 INSERT INTO order_status_log
@@ -293,5 +317,8 @@ public class MiniTradeController {
     }
 
     public record CartBody(Long skuId, Integer quantity) {
+    }
+
+    public record OrderBody(Long skuId, Integer quantity) {
     }
 }

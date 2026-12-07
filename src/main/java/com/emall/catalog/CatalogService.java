@@ -287,6 +287,9 @@ public class CatalogService {
                 .map(String::trim)
                 .limit(6)
                 .toList();
+        if (images.isEmpty()) {
+            throw new ApiException(400, "请至少上传 1 张商品主图");
+        }
         if (images.size() > 5) {
             throw new ApiException(400, "商品图片最多 5 张");
         }
@@ -325,6 +328,14 @@ public class CatalogService {
         Integer skuCount = jdbc.queryForObject("SELECT COUNT(*) FROM product_sku WHERE spu_id = ?", Integer.class, id);
         if (skuCount == null || skuCount == 0) {
             throw new ApiException(400, "至少填写一个规格");
+        }
+        Integer imageCount = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM file_asset WHERE biz_type = 'PRODUCT' AND biz_id = ?",
+                Integer.class,
+                id
+        );
+        if (imageCount == null || imageCount == 0) {
+            throw new ApiException(400, "请至少上传 1 张商品主图");
         }
         jdbc.update(
                 "UPDATE product_spu SET sales_status = 'PENDING', audit_remark = NULL WHERE id = ? AND shop_id = ?",
@@ -469,7 +480,8 @@ public class CatalogService {
             row.put("marketPrice", money(markets.get(id)));
             row.put("memberPrice", money(members.get(id)));
             row.put("stock", stocks.getOrDefault(id, 0));
-            row.put("coverUrl", covers.get(id));
+            String cover = covers.get(id);
+            row.put("coverUrl", cover == null || cover.isBlank() ? null : cover);
             row.put("skuCount", leafCounts.getOrDefault(id, 0));
             row.put("priceFrom", severalPrices.getOrDefault(id, false));
             row.put("specSummary", specNames.get(id));
@@ -503,7 +515,7 @@ public class CatalogService {
 
     private List<String> imageUrls(long spuId) {
         return jdbc.query(
-                "SELECT file_url FROM file_asset WHERE biz_type = 'PRODUCT' AND biz_id = ? ORDER BY sort_no, id",
+                "SELECT file_url FROM file_asset WHERE biz_type = 'PRODUCT' AND biz_id = ? ORDER BY sort_no, id LIMIT 5",
                 (rs, row) -> rs.getString("file_url"),
                 spuId
         );

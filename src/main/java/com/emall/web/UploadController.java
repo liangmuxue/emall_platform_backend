@@ -2,6 +2,7 @@ package com.emall.web;
 
 import java.io.IOException;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -33,7 +34,7 @@ public class UploadController {
         if (file == null || file.isEmpty()) {
             throw new ApiException(400, "请选择图片");
         }
-        String type = file.getContentType() == null ? "" : file.getContentType();
+        String type = resolveImageType(file);
         if (!TYPES.contains(type)) {
             throw new ApiException(400, "图片格式仅支持 JPG、PNG 或 WebP");
         }
@@ -50,5 +51,29 @@ public class UploadController {
         Map<String, String> body = new LinkedHashMap<>();
         body.put("url", url);
         return ApiResponse.ok(body);
+    }
+
+    private static String resolveImageType(MultipartFile file) {
+        String declared = file.getContentType() == null ? "" : file.getContentType().trim().toLowerCase(Locale.ROOT);
+        if ("image/jpg".equals(declared)) {
+            return "image/jpeg";
+        }
+        if (TYPES.contains(declared)) {
+            return declared;
+        }
+        String name = file.getOriginalFilename() == null ? "" : file.getOriginalFilename().trim().toLowerCase(Locale.ROOT);
+        if (name.endsWith(".png")) {
+            return "image/png";
+        }
+        if (name.endsWith(".webp")) {
+            return "image/webp";
+        }
+        if (name.endsWith(".jpg") || name.endsWith(".jpeg")) {
+            return "image/jpeg";
+        }
+        if (declared.isEmpty() || "application/octet-stream".equals(declared)) {
+            return "";
+        }
+        return declared;
     }
 }

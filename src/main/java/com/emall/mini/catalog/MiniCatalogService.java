@@ -112,7 +112,28 @@ public class MiniCatalogService {
         item.put("marketPrice", skus.get(0).get("marketPrice"));
         item.put("skuId", skus.get(0).get("id"));
         item.put("reviews", reviews(id));
+        List<String> imageUrls = productImageUrls(id);
+        item.put("imageUrls", imageUrls);
+        item.put("imageUrl", imageUrls.isEmpty() ? "" : imageUrls.get(0));
         return item;
+    }
+
+    public Map<Long, String> coversForSpus(List<Long> spuIds) {
+        Map<Long, String> covers = new LinkedHashMap<>();
+        if (spuIds == null || spuIds.isEmpty()) {
+            return covers;
+        }
+        StringBuilder assetSql = new StringBuilder("""
+                SELECT biz_id, file_url FROM file_asset
+                WHERE biz_type = 'PRODUCT' AND biz_id IN (
+                """);
+        assetSql.append("?,".repeat(spuIds.size()));
+        assetSql.setLength(assetSql.length() - 1);
+        assetSql.append(") ORDER BY biz_id, sort_no, id");
+        jdbc.query(assetSql.toString(), rs -> {
+            covers.putIfAbsent(rs.getLong("biz_id"), rs.getString("file_url"));
+        }, spuIds.toArray());
+        return covers;
     }
 
     public Map<String, Object> pricedSku(long skuId) {
@@ -167,6 +188,10 @@ public class MiniCatalogService {
                 LEFT JOIN product_category parent ON parent.id = c.parent_id
                 JOIN product_sku k ON k.spu_id = s.id AND k.status = 'ENABLED' AND k.sale_price IS NOT NULL
                 WHERE s.sales_status = 'ON_SALE'
+                  AND EXISTS (
+                      SELECT 1 FROM file_asset a
+                      WHERE a.biz_type = 'PRODUCT' AND a.biz_id = s.id
+                  )
                   AND NOT EXISTS (SELECT 1 FROM product_sku child WHERE child.parent_sku_id = k.id)
                 ORDER BY s.id, k.sale_price, k.id
                 """, (rs, row) -> card(
@@ -189,7 +214,30 @@ public class MiniCatalogService {
         for (Map<String, Object> row : rows) {
             first.putIfAbsent(((Number) row.get("id")).longValue(), row);
         }
-        return new ArrayList<>(first.values());
+        List<Map<String, Object>> list = new ArrayList<>(first.values());
+        attachCovers(list);
+        return list;
+    }
+
+    private List<String> productImageUrls(long spuId) {
+        return jdbc.query("""
+                SELECT file_url FROM file_asset
+                WHERE biz_type = 'PRODUCT' AND biz_id = ?
+                ORDER BY sort_no, id
+                LIMIT 5
+                """, (rs, row) -> rs.getString("file_url"), spuId);
+    }
+
+    private void attachCovers(List<Map<String, Object>> rows) {
+        if (rows.isEmpty()) {
+            return;
+        }
+        List<Long> ids = rows.stream().map(row -> (Long) row.get("id")).toList();
+        Map<Long, String> covers = coversForSpus(ids);
+        for (Map<String, Object> row : rows) {
+            String cover = covers.get((Long) row.get("id"));
+            row.put("imageUrl", cover == null ? "" : cover);
+        }
     }
 
     private List<Map<String, Object>> skus(long spuId) {

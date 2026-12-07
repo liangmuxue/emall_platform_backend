@@ -52,6 +52,15 @@ public class MiniCartService {
             item.put("stock", rs.getInt("stock"));
             return item;
         }, memberId);
+        if (!items.isEmpty()) {
+            List<Long> spuIds = items.stream().map(item -> ((Number) item.get("spuId")).longValue()).distinct().toList();
+            Map<Long, String> covers = catalog.coversForSpus(spuIds);
+            for (Map<String, Object> item : items) {
+                long spuId = ((Number) item.get("spuId")).longValue();
+                String cover = covers.get(spuId);
+                item.put("imageUrl", cover == null ? "" : cover);
+            }
+        }
         BigDecimal total = BigDecimal.ZERO;
         int count = 0;
         int pieceCount = 0;

@@ -86,7 +86,7 @@ public class MiniCatalogService {
             item.put("id", rs.getLong("id"));
             item.put("name", rs.getString("product_name"));
             item.put("note", blank(rs.getString("subtitle")));
-            item.put("detail", plain(rs.getString("detail_html")));
+            item.put("detail", detailHtml(rs.getString("detail_html")));
             item.put("services", services(rs.getString("service_json")));
             item.put("pointsZone", blank(rs.getString("points_zone")));
             item.put("isNew", rs.getInt("is_new") == 1);
@@ -139,7 +139,7 @@ public class MiniCatalogService {
     public Map<String, Object> pricedSku(long skuId) {
         List<Map<String, Object>> rows = jdbc.query("""
                 SELECT k.id, k.spu_id, k.sku_name, k.unit_name, k.sale_price, k.market_price, k.member_price,
-                       s.product_name, s.subtitle, s.points_zone, s.shop_id, s.sales_status,
+                       s.product_name, s.subtitle, s.points_zone, s.shop_id, s.category_id, s.sales_status,
                        IFNULL(st.available_qty, 0) stock,
                        (SELECT COUNT(*) FROM product_sku child WHERE child.parent_sku_id = k.id) child_count
                 FROM product_sku k
@@ -169,6 +169,7 @@ public class MiniCatalogService {
             item.put("skuName", rs.getString("sku_name"));
             item.put("unitName", blank(rs.getString("unit_name")).isEmpty() ? "件" : rs.getString("unit_name"));
             item.put("shopId", rs.getLong("shop_id"));
+            item.put("categoryId", rs.getLong("category_id"));
             item.put("stock", rs.getInt("stock"));
             return item;
         }, skuId);
@@ -381,11 +382,16 @@ public class MiniCatalogService {
         items.add(text);
     }
 
-    private static String plain(String html) {
+    private static String detailHtml(String html) {
         if (html == null || html.isBlank()) {
             return "";
         }
-        return html.replaceAll("<[^>]+>", "\n").replace("&nbsp;", " ").replaceAll("[ \\t]+", " ").replaceAll("\\n{2,}", "\n").trim();
+        return html
+                .replaceAll("(?is)<script[^>]*>.*?</script>", "")
+                .replaceAll("(?is)<style[^>]*>.*?</style>", "")
+                .replaceAll("(?is)<iframe[^>]*>.*?</iframe>", "")
+                .replaceAll("(?i)\\s+on\\w+\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)", "")
+                .trim();
     }
 
     private static BigDecimal money(BigDecimal value) {

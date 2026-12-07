@@ -2,6 +2,7 @@ package com.emall.mini.trade;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -10,6 +11,7 @@ import com.emall.api.ApiException;
 import com.emall.api.ApiResponse;
 import com.emall.mini.auth.MemberContext;
 import com.emall.mini.catalog.MiniCatalogService;
+import com.emall.trade.MarketingService;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.transaction.annotation.Transactional;
@@ -26,17 +28,20 @@ public class MiniTradeController {
     private final MiniCartService cart;
     private final MiniCatalogService catalog;
     private final MiniPointsService points;
+    private final MarketingService marketing;
     private final JdbcTemplate jdbc;
 
     public MiniTradeController(
             MiniCartService cart,
             MiniCatalogService catalog,
             MiniPointsService points,
+            MarketingService marketing,
             JdbcTemplate jdbc
     ) {
         this.cart = cart;
         this.catalog = catalog;
         this.points = points;
+        this.marketing = marketing;
         this.jdbc = jdbc;
     }
 
@@ -98,41 +103,21 @@ public class MiniTradeController {
         }, MemberContext.id()));
     }
 
+    @PostMapping("/api/c/orders/preview")
+    public ApiResponse<Map<String, Object>> preview(@RequestBody(required = false) OrderBody body) {
+        return ApiResponse.ok(priced(MemberContext.id(), body).view());
+    }
+
     @PostMapping("/api/c/orders")
     @Transactional
     public ApiResponse<Map<String, Object>> place(@RequestBody(required = false) OrderBody body) {
         long memberId = MemberContext.id();
-        List<Map<String, Object>> items;
-        BigDecimal goods;
-        boolean fromCart = body == null || body.skuId() == null;
-        if (!fromCart) {
-            int quantity = body.quantity() == null ? 1 : body.quantity();
-            if (quantity < 1) {
-                throw new ApiException(400, "数量至少为 1");
-            }
-            Map<String, Object> sku = catalog.pricedSku(body.skuId());
-            int stock = ((Number) sku.get("stock")).intValue();
-            if (quantity > stock) {
-                throw new ApiException(400, sku.get("name") + " 库存不足");
-            }
-            BigDecimal price = ((BigDecimal) sku.get("price")).setScale(2, RoundingMode.HALF_UP);
-            Map<String, Object> item = new LinkedHashMap<>();
-            item.put("skuId", body.skuId());
-            item.put("quantity", quantity);
-            items = List.of(item);
-            goods = price.multiply(BigDecimal.valueOf(quantity)).setScale(2, RoundingMode.HALF_UP);
-        } else {
-            Map<String, Object> current = cart.cart(memberId);
-            @SuppressWarnings("unchecked")
-            List<Map<String, Object>> selected = ((List<Map<String, Object>>) current.get("items")).stream()
-                    .filter(item -> Boolean.TRUE.equals(item.get("selected")))
-                    .toList();
-            items = selected;
-            if (items.isEmpty()) {
-                throw new ApiException(400, "请先选择商品");
-            }
-            goods = ((BigDecimal) current.get("total")).setScale(2, RoundingMode.HALF_UP);
-        }
+        Checkout checkout = priced(memberId, body);
+        List<Map<String, Object>> items = checkout.items();
+        boolean fromCart = checkout.fromCart();
+        BigDecimal goods = checkout.goods();
+        BigDecimal payable = checkout.payable();
+        MarketingService.Deal deal = checkout.deal();
         String fulfillment = body != null && "SELF_PICKUP".equals(body.fulfillmentMode()) ? "SELF_PICKUP" : "EXPRESS";
         Long pickupPointId = null;
         String consignee;
@@ -158,8 +143,9 @@ public class MiniTradeController {
             var statement = connection.prepareStatement("""
                     INSERT INTO sales_order
                     (order_no, member_id, shop_id, fulfillment_mode, pickup_point_id, consignee_snapshot_json,
-                     goods_amount, payable_amount, order_status, payment_status)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_PAY', 'UNPAID')
+                     goods_amount, full_reduction_amount, coupon_amount, discount_amount, payable_amount,
+                     order_status, payment_status)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_PAY', 'UNPAID')
                     """, new String[]{"id"});
             statement.setString(1, orderNo);
             statement.setLong(2, memberId);
@@ -172,7 +158,10 @@ public class MiniTradeController {
             }
             statement.setString(6, consignee);
             statement.setBigDecimal(7, goods);
-            statement.setBigDecimal(8, goods);
+            statement.setBigDecimal(8, checkout.fullReduction());
+            statement.setBigDecimal(9, checkout.coupon());
+            statement.setBigDecimal(10, checkout.discount());
+            statement.setBigDecimal(11, payable);
             return statement;
         }, keys);
         Number key = keys.getKey();
@@ -209,7 +198,85 @@ public class MiniTradeController {
                 (order_id, to_status, action, remark, operator_type, member_operator_id)
                 VALUES (?, 'PENDING_PAY', 'CREATE', '会员提交订单', 'MEMBER', ?)
                 """, orderId, memberId);
-        return ApiResponse.ok(Map.of("id", orderId, "orderNo", orderNo, "amount", goods));
+        marketing.consume(memberId, orderId, deal);
+        return ApiResponse.ok(Map.of("id", orderId, "orderNo", orderNo, "amount", payable));
+    }
+
+    private Checkout priced(long memberId, OrderBody body) {
+        List<Map<String, Object>> items = new ArrayList<>();
+        boolean fromCart = body == null || body.skuId() == null;
+        if (!fromCart) {
+            int quantity = body.quantity() == null ? 1 : body.quantity();
+            if (quantity < 1) {
+                throw new ApiException(400, "数量至少为 1");
+            }
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("skuId", body.skuId());
+            item.put("quantity", quantity);
+            items.add(item);
+        } else {
+            Map<String, Object> current = cart.cart(memberId);
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> selected = ((List<Map<String, Object>>) current.get("items")).stream()
+                    .filter(item -> Boolean.TRUE.equals(item.get("selected")))
+                    .toList();
+            if (selected.isEmpty()) {
+                throw new ApiException(400, "请先选择商品");
+            }
+            items.addAll(selected);
+        }
+        List<MarketingService.SaleLine> lines = new ArrayList<>();
+        long shopId = 0;
+        for (Map<String, Object> item : items) {
+            Map<String, Object> sku = catalog.pricedSku(((Number) item.get("skuId")).longValue());
+            long lineShop = ((Number) sku.get("shopId")).longValue();
+            if (shopId == 0) {
+                shopId = lineShop;
+            } else if (lineShop != shopId) {
+                throw new ApiException(400, "请按店铺分开结算");
+            }
+            int quantity = ((Number) item.get("quantity")).intValue();
+            int stock = ((Number) sku.get("stock")).intValue();
+            if (quantity > stock) {
+                throw new ApiException(400, sku.get("name") + " 库存不足");
+            }
+            lines.add(new MarketingService.SaleLine(
+                    ((Number) sku.get("skuId")).longValue(),
+                    ((Number) sku.get("id")).longValue(),
+                    ((Number) sku.get("categoryId")).longValue(),
+                    ((BigDecimal) sku.get("price")).setScale(2, RoundingMode.HALF_UP),
+                    quantity
+            ));
+        }
+        MarketingService.Deal deal = marketing.price(memberId, shopId, lines, null, null);
+        BigDecimal goods = new BigDecimal(deal.goods());
+        BigDecimal activity = new BigDecimal(deal.activity());
+        BigDecimal fullReduction = new BigDecimal(deal.fullReduction());
+        BigDecimal coupon = new BigDecimal(deal.coupon());
+        BigDecimal discount = activity.add(fullReduction).add(coupon).setScale(2, RoundingMode.HALF_UP);
+        BigDecimal payable = goods.subtract(discount).max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP);
+        return new Checkout(items, fromCart, shopId, deal, goods, fullReduction, coupon, discount, payable);
+    }
+
+    private record Checkout(
+            List<Map<String, Object>> items,
+            boolean fromCart,
+            long shopId,
+            MarketingService.Deal deal,
+            BigDecimal goods,
+            BigDecimal fullReduction,
+            BigDecimal coupon,
+            BigDecimal discount,
+            BigDecimal payable
+    ) {
+        private Map<String, Object> view() {
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("goods", goods);
+            data.put("fullReduction", fullReduction);
+            data.put("fullReductionName", deal.fullReductionName());
+            data.put("payable", payable);
+            return data;
+        }
     }
 
     @PostMapping("/api/c/orders/{id}/pay")

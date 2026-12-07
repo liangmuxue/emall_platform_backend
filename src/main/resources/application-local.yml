@@ -14,3 +14,7 @@ emall:
   qdrant-url: "http://218.60.95.37:6333"
   qdrant-api-key: "bdd44bac87364a651991101d24ca77dd0446700f6bad323a"
   ollama-url: "http://218.60.95.37:11434"
+  oss-endpoint: "oss-cn-beijing.aliyuncs.com"
+  oss-bucket: "nongyu-mall"
+  oss-access-key-id: ${EMALL_OSS_ACCESS_KEY_ID:}
+  oss-access-key-secret: ${EMALL_OSS_ACCESS_KEY_SECRET:}

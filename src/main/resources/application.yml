@@ -34,7 +34,7 @@ emall:
   siliconflow-api-key: ${EMALL_SILICONFLOW_API_KEY:}
   siliconflow-base-url: ${EMALL_SILICONFLOW_BASE_URL:https://api.siliconflow.cn/v1}
   advisor-chat-model: ${EMALL_ADVISOR_CHAT_MODEL:XingChenAGI/Xing4.1-Preview}
-  advisor-vision-model: ${EMALL_ADVISOR_VISION_MODEL:Qwen/Qwen2.5-VL-7B-Instruct}
+  advisor-vision-model: ${EMALL_ADVISOR_VISION_MODEL:deepseek-ai/DeepSeek-OCR}
   product-assistant-model: ${EMALL_PRODUCT_ASSISTANT_MODEL:XingChenAGI/Xing4.1-Preview}
   qdrant-url: ${EMALL_QDRANT_URL:http://47.93.91.127:6333}
   qdrant-api-key: ${EMALL_QDRANT_API_KEY:}

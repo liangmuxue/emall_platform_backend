@@ -29,6 +29,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.multipart.MultipartFile;
 
 @Service
@@ -49,13 +50,17 @@ public class MiniAdvisorReadService {
             MiniAdvisorService advisor,
             @Value("${emall.siliconflow-api-key:}") String siliconflowKey,
             @Value("${emall.siliconflow-base-url:https://api.siliconflow.cn/v1}") String siliconflowBaseUrl,
-            @Value("${emall.advisor-vision-model:Qwen/Qwen2.5-VL-7B-Instruct}") String visionModel
+            @Value("${emall.advisor-vision-model:deepseek-ai/DeepSeek-OCR}") String visionModel
     ) {
         this.json = json;
         this.advisor = advisor;
         this.siliconflowKey = siliconflowKey == null ? "" : siliconflowKey.trim();
-        this.visionModel = visionModel == null || visionModel.isBlank()
-                ? "Qwen/Qwen2.5-VL-7B-Instruct" : visionModel.trim();
+        String chosen = visionModel == null || visionModel.isBlank()
+                ? "deepseek-ai/DeepSeek-OCR" : visionModel.trim();
+        if ("Qwen/Qwen2.5-VL-7B-Instruct".equals(chosen)) {
+            chosen = "deepseek-ai/DeepSeek-OCR";
+        }
+        this.visionModel = chosen;
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(Duration.ofSeconds(8));
         factory.setReadTimeout(Duration.ofSeconds(60));
@@ -94,7 +99,7 @@ public class MiniAdvisorReadService {
             return readPdf(bytes);
         }
         if (".jpg".equals(ext) || ".jpeg".equals(ext) || ".png".equals(ext) || ".webp".equals(ext)) {
-            return see(bytes, mime(ext));
+            return see(bytes, mime(ext), false);
         }
         throw new ApiException(400, "只支持图片和 PDF");
     }
@@ -110,7 +115,7 @@ public class MiniAdvisorReadService {
             StringBuilder seen = new StringBuilder();
             for (int i = 0; i < pages; i++) {
                 BufferedImage image = renderer.renderImageWithDPI(i, 110, ImageType.RGB);
-                String page = see(png(image), "image/png");
+                String page = see(png(image), "image/png", true);
                 if (!page.isBlank()) {
                     if (!seen.isEmpty()) {
                         seen.append('\n');
@@ -130,7 +135,7 @@ public class MiniAdvisorReadService {
         }
     }
 
-    private String see(byte[] bytes, String mime) {
+    private String see(byte[] bytes, String mime, boolean document) {
         byte[] image = bytes;
         try {
             BufferedImage source = ImageIO.read(new ByteArrayInputStream(bytes));
@@ -145,28 +150,41 @@ public class MiniAdvisorReadService {
             throw new ApiException(400, "图片太大，请换一张小一些的");
         }
         List<Map<String, Object>> content = new ArrayList<>();
-        content.add(Map.of("type", "text", "text", """
-                请用中文转写这张图里看得见的文字、数值、食物、药品或检查项目。
-                只写看见的内容，不要下诊断，不要编造看不清的数字。
-                """));
         content.add(Map.of(
                 "type", "image_url",
-                "image_url", Map.of(
-                        "url", "data:" + mime + ";base64," + Base64.getEncoder().encodeToString(image),
-                        "detail", "low"
-                )
+                "image_url", Map.of("url", "data:" + mime + ";base64," + Base64.getEncoder().encodeToString(image))
         ));
+        content.add(Map.of("type", "text", "text", visionPrompt(document)));
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", visionModel);
         body.put("messages", List.of(Map.of("role", "user", "content", content)));
-        body.put("enable_thinking", false);
-        body.put("max_tokens", 700);
+        body.put("max_tokens", document ? 1500 : 700);
         JsonNode root = post(body);
-        String text = root.path("choices").path(0).path("message").path("content").asText("").trim();
+        String text = cleanVision(root.path("choices").path(0).path("message").path("content").asText(""));
         if (text.isBlank()) {
             throw new ApiException(502, "这张图暂时看不清");
         }
         return text;
+    }
+
+    private String visionPrompt(boolean document) {
+        if (visionModel.toLowerCase(Locale.ROOT).contains("ocr")) {
+            return document
+                    ? "<image>\n<|grounding|>\nOCR this image."
+                    : "<image>\nDescribe this image in detail.";
+        }
+        return """
+                请用中文转写这张图里看得见的文字、数值、食物、药品或检查项目。
+                只写看见的内容，不要下诊断，不要编造看不清的数字。
+                """;
+    }
+
+    private static String cleanVision(String text) {
+        String cleaned = text == null ? "" : text;
+        cleaned = cleaned.replaceAll("(?s)<\\|ref\\|>.*?<\\|/ref\\|>", "");
+        cleaned = cleaned.replaceAll("(?s)<\\|det\\|>.*?<\\|/det\\|>", "");
+        cleaned = cleaned.replaceAll("<\\|[^|>]*\\|>", "");
+        return cleaned.trim();
     }
 
     private static byte[] png(BufferedImage source) throws Exception {
@@ -201,6 +219,9 @@ public class MiniAdvisorReadService {
                     .retrieve()
                     .body(String.class);
             return json.readTree(response == null || response.isBlank() ? "{}" : response);
+        } catch (RestClientResponseException exception) {
+            log.warn("Advisor vision failed: status {} body {}", exception.getStatusCode().value(), clip(exception.getResponseBodyAsString(), 300));
+            throw new ApiException(502, "附件暂时看不清");
         } catch (Exception exception) {
             log.warn("Advisor vision failed: {}", exception.toString());
             throw new ApiException(502, "附件暂时看不清");

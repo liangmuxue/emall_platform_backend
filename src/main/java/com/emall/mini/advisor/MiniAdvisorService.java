@@ -123,8 +123,16 @@ public class MiniAdvisorService {
         if (qdrantKey.isBlank() || siliconflowKey.isBlank()) {
             throw new ApiException(503, "健康顾问还没有配置");
         }
-        ensureKnowledge();
-        ensureProductCollection();
+        try {
+            ensureKnowledge();
+        } catch (RuntimeException exception) {
+            log.warn("Advisor knowledge skipped: {}", exception.toString());
+        }
+        try {
+            ensureProductCollection();
+        } catch (RuntimeException exception) {
+            log.warn("Advisor product collection skipped: {}", exception.toString());
+        }
         boolean health = advise || healthRelated(text);
         String profile = health ? profile() : "";
         List<String> snippets = List.of();
@@ -463,7 +471,7 @@ public class MiniAdvisorService {
     }
 
     private static final Pattern HEALTH_QUESTION = Pattern.compile(
-            "吃|食|饭|菜|睡|觉|作息|烟|酒|血压|血糖|体重|营养|保养|运动|锻炼|失眠|头晕|胸闷|养生|习惯|盐|甜|体质|补充|不舒服|难受|健康|心脏|血管|血脂|胆固醇|肠胃|骨骼");
+            "吃|食|饭|菜|睡|觉|作息|烟|酒|血压|血糖|体重|营养|保养|运动|锻炼|失眠|头晕|胸闷|养生|习惯|盐|甜|体质|补充|不舒服|难受|健康|心脏|血管|血脂|胆固醇|肠胃|骨骼|报告|化验|检查|附件");
 
     private String userContent(
             String message,

@@ -329,7 +329,7 @@ public class MiniAdvisorService {
                 档案里没写的结论不要编。不要提药品，不要说用户正在吃某种药或保健品。
                 推荐商品只能说成可以考虑，不能说能治疗。可以提商品名称，不要写价格。
                 只能从候选商品里挑选。健康相关时 productIds 必须正好两件，两件都写进回答。与健康无关时 productIds 为空数组。
-                用通俗口语，回答要短。只返回 JSON：{"reply":"回答","productIds":[1,2]}
+                用通俗口语。只返回 JSON：{"reply":"回答","productIds":[1,2]}
                 今天是%s。问日期时用这一天用一句话回答。
                 """.formatted(todayText());
         if (advise) {
@@ -345,6 +345,7 @@ public class MiniAdvisorService {
 
                     先回答用户这句话。只有在问饮食、睡眠、作息、烟酒、血压、血糖或日常保养时，才用档案结论和知识库片段，不要复述整份档案。
                     这类问题 productIds 必须正好两件，两件都说成可以考虑。与健康无关时 productIds 必须是空数组，不要写免责声明。
+                    回答用四五句把这件事说清楚，大约是一两句的两倍，不要写成长文。
                     """;
         }
         boolean attachment = message != null && message.contains("附件里看到的内容");
@@ -353,6 +354,7 @@ public class MiniAdvisorService {
 
                     这条消息带了用户上传的图片或报告，看得见的文字在「附件里看到的内容」。
                     这一条不受「不要提药品」限制：文字里有药品、保健品或食物名称时，第一句就写出名称和规格，不要说看不清，也不要说无法确认具体是什么药。
+                    接着用三四句说明它一般是做什么用的、常见要注意什么，整段大约是只报名称的两倍。
                     名称只能用附件里写明的，没有出现的药名不要编。不要建议剂量、停药或换药。
                     """;
         }
@@ -364,7 +366,7 @@ public class MiniAdvisorService {
         body.put("messages", messages);
         body.put("response_format", Map.of("type", "json_object"));
         body.put("enable_thinking", false);
-        body.put("max_tokens", advise ? 350 : (attachment ? 500 : 250));
+        body.put("max_tokens", advise ? 700 : (attachment ? 1000 : 500));
         JsonNode root = siliconflowPost("/chat/completions", body);
         String content = messageText(root);
         if (content.isBlank()) {
@@ -379,7 +381,7 @@ public class MiniAdvisorService {
                     """));
             retry.add(Map.of("role", "user", "content", userContent(message, snippets, profile, candidates, true)));
             body.put("messages", retry);
-            body.put("max_tokens", 250);
+            body.put("max_tokens", 500);
             root = siliconflowPost("/chat/completions", body);
             content = messageText(root);
         }

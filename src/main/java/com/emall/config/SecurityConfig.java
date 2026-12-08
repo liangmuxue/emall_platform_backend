@@ -69,6 +69,9 @@ public class SecurityConfig {
         CorsConfiguration configuration = new CorsConfiguration();
         configuration.addAllowedOriginPattern("http://localhost:*");
         configuration.addAllowedOriginPattern("http://127.0.0.1:*");
+        // 商家/平台浏览器与 API 同站不同 path（/merchant、/api）时仍会带 Origin，须放行证书域名
+        configuration.addAllowedOriginPattern("https://emall.ss-cas.com");
+        configuration.addAllowedOriginPattern("https://www.emall.ss-cas.com");
         configuration.addAllowedHeader("*");
         configuration.addAllowedMethod("*");
         configuration.setAllowCredentials(true);

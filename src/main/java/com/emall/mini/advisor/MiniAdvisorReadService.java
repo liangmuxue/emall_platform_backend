@@ -1,6 +1,7 @@
 package com.emall.mini.advisor;
 
 import java.awt.Graphics2D;
+import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -115,7 +116,7 @@ public class MiniAdvisorReadService {
             StringBuilder seen = new StringBuilder();
             for (int i = 0; i < pages; i++) {
                 BufferedImage image = renderer.renderImageWithDPI(i, 110, ImageType.RGB);
-                String page = see(png(image), "image/png", true);
+                String page = see(png(image, 1920), "image/png", true);
                 if (!page.isBlank()) {
                     if (!seen.isEmpty()) {
                         seen.append('\n');
@@ -136,42 +137,63 @@ public class MiniAdvisorReadService {
     }
 
     private String see(byte[] bytes, String mime, boolean document) {
-        byte[] image = bytes;
+        Prepared prepared = prepare(bytes, mime);
+        if (document || !ocrModel()) {
+            return require(transcribe(prepared, visionPrompt(document), document ? 1500 : 700));
+        }
+        String written = transcribe(prepared, "<image>\n<|grounding|>\nOCR this image.", 1500);
+        if (written.length() >= 24) {
+            return written;
+        }
+        String described = transcribe(prepared, "<image>\nDescribe this image in detail.", 700);
+        if (written.isBlank()) {
+            return require(described);
+        }
+        if (described.isBlank()) {
+            return written;
+        }
+        return "包装文字：\n" + written + "\n\n画面：\n" + described;
+    }
+
+    private Prepared prepare(byte[] bytes, String mime) {
         try {
             BufferedImage source = ImageIO.read(new ByteArrayInputStream(bytes));
             if (source != null) {
-                image = png(source);
-                mime = "image/png";
+                byte[] image = png(source, 1920);
+                if (image.length > 4 * 1024 * 1024) {
+                    image = png(source, 1280);
+                }
+                if (image.length <= 4 * 1024 * 1024) {
+                    return new Prepared(image, "image/png");
+                }
             }
         } catch (Exception exception) {
             log.warn("Advisor image scale skipped");
         }
-        if (image.length > 4 * 1024 * 1024) {
+        if (bytes.length > 4 * 1024 * 1024) {
             throw new ApiException(400, "图片太大，请换一张小一些的");
         }
+        return new Prepared(bytes, mime);
+    }
+
+    private String transcribe(Prepared prepared, String prompt, int maxTokens) {
         List<Map<String, Object>> content = new ArrayList<>();
         content.add(Map.of(
                 "type", "image_url",
-                "image_url", Map.of("url", "data:" + mime + ";base64," + Base64.getEncoder().encodeToString(image))
+                "image_url", Map.of("url", "data:" + prepared.mime + ";base64," + Base64.getEncoder().encodeToString(prepared.bytes))
         ));
-        content.add(Map.of("type", "text", "text", visionPrompt(document)));
+        content.add(Map.of("type", "text", "text", prompt));
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", visionModel);
         body.put("messages", List.of(Map.of("role", "user", "content", content)));
-        body.put("max_tokens", document ? 1500 : 700);
+        body.put("max_tokens", maxTokens);
         JsonNode root = post(body);
-        String text = cleanVision(root.path("choices").path(0).path("message").path("content").asText(""));
-        if (text.isBlank()) {
-            throw new ApiException(502, "这张图暂时看不清");
-        }
-        return text;
+        return cleanVision(root.path("choices").path(0).path("message").path("content").asText(""));
     }
 
     private String visionPrompt(boolean document) {
-        if (visionModel.toLowerCase(Locale.ROOT).contains("ocr")) {
-            return document
-                    ? "<image>\n<|grounding|>\nOCR this image."
-                    : "<image>\nDescribe this image in detail.";
+        if (ocrModel()) {
+            return "<image>\n<|grounding|>\nOCR this image.";
         }
         return """
                 请用中文转写这张图里看得见的文字、数值、食物、药品或检查项目。
@@ -179,24 +201,37 @@ public class MiniAdvisorReadService {
                 """;
     }
 
+    private boolean ocrModel() {
+        return visionModel.toLowerCase(Locale.ROOT).contains("ocr");
+    }
+
+    private static String require(String text) {
+        if (text == null || text.isBlank()) {
+            throw new ApiException(502, "这张图暂时看不清");
+        }
+        return text;
+    }
+
     private static String cleanVision(String text) {
         String cleaned = text == null ? "" : text;
-        cleaned = cleaned.replaceAll("(?s)<\\|ref\\|>.*?<\\|/ref\\|>", "");
         cleaned = cleaned.replaceAll("(?s)<\\|det\\|>.*?<\\|/det\\|>", "");
+        cleaned = cleaned.replaceAll("<\\|/?ref\\|>", "");
         cleaned = cleaned.replaceAll("<\\|[^|>]*\\|>", "");
         return cleaned.trim();
     }
 
-    private static byte[] png(BufferedImage source) throws Exception {
+    private static byte[] png(BufferedImage source, int maxEdge) throws Exception {
         int width = source.getWidth();
         int height = source.getHeight();
+        int longEdge = Math.max(width, height);
         BufferedImage image = source;
-        if (width > 1280 && width > 0) {
-            int target = 1280;
-            int scaledHeight = Math.max(1, height * target / width);
-            image = new BufferedImage(target, scaledHeight, BufferedImage.TYPE_INT_RGB);
+        if (longEdge > maxEdge && longEdge > 0) {
+            int targetWidth = Math.max(1, width * maxEdge / longEdge);
+            int targetHeight = Math.max(1, height * maxEdge / longEdge);
+            image = new BufferedImage(targetWidth, targetHeight, BufferedImage.TYPE_INT_RGB);
             Graphics2D graphics = image.createGraphics();
-            graphics.drawImage(source, 0, 0, target, scaledHeight, null);
+            graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+            graphics.drawImage(source, 0, 0, targetWidth, targetHeight, null);
             graphics.dispose();
         } else if (source.getType() != BufferedImage.TYPE_INT_RGB) {
             image = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
@@ -207,6 +242,9 @@ public class MiniAdvisorReadService {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         ImageIO.write(image, "png", out);
         return out.toByteArray();
+    }
+
+    private record Prepared(byte[] bytes, String mime) {
     }
 
     private JsonNode post(Map<String, Object> body) {

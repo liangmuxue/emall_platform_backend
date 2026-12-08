@@ -347,6 +347,15 @@ public class MiniAdvisorService {
                     这类问题 productIds 必须正好两件，两件都说成可以考虑。与健康无关时 productIds 必须是空数组，不要写免责声明。
                     """;
         }
+        boolean attachment = message != null && message.contains("附件里看到的内容");
+        if (attachment) {
+            system += """
+
+                    这条消息带了用户上传的图片或报告，看得见的文字在「附件里看到的内容」。
+                    这一条不受「不要提药品」限制：文字里有药品、保健品或食物名称时，第一句就写出名称和规格，不要说看不清，也不要说无法确认具体是什么药。
+                    名称只能用附件里写明的，没有出现的药名不要编。不要建议剂量、停药或换药。
+                    """;
+        }
         messages.add(Map.of("role", "system", "content", system));
         messages.addAll(historyMessages(history));
         messages.add(Map.of("role", "user", "content", userContent(message, snippets, profile, candidates, advise || healthRelated(message))));
@@ -355,7 +364,7 @@ public class MiniAdvisorService {
         body.put("messages", messages);
         body.put("response_format", Map.of("type", "json_object"));
         body.put("enable_thinking", false);
-        body.put("max_tokens", advise ? 350 : 250);
+        body.put("max_tokens", advise ? 350 : (attachment ? 500 : 250));
         JsonNode root = siliconflowPost("/chat/completions", body);
         String content = messageText(root);
         if (content.isBlank()) {
@@ -481,7 +490,8 @@ public class MiniAdvisorService {
             boolean includeContext
     ) {
         StringBuilder content = new StringBuilder();
-        content.append("问题：").append(clip(message, 400));
+        int limit = message != null && message.contains("附件里看到的内容") ? 2200 : 400;
+        content.append("问题：").append(clip(message, limit));
         if (!includeContext) {
             return content.toString();
         }

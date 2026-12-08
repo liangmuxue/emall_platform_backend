@@ -42,6 +42,8 @@ emall:
   oss-bucket: ${EMALL_OSS_BUCKET:}
   oss-access-key-id: ${EMALL_OSS_ACCESS_KEY_ID:}
   oss-access-key-secret: ${EMALL_OSS_ACCESS_KEY_SECRET:}
+  wx-app-id: ${EMALL_WX_APP_ID:wx3af0858c786af0bd}
+  wx-app-secret: ${EMALL_WX_APP_SECRET:}
   advisor-embed-model: bge-m3
   advisor-collection: health_knowledge
   advisor-product-collection: product_advice

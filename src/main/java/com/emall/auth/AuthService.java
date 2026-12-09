@@ -60,6 +60,17 @@ public class AuthService {
         if (session.client() != ClientKind.PLATFORM) {
             throw new ApiException(404, "未知入口");
         }
+        updateOwnPassword(session, oldPassword, newPassword, "platform_account");
+    }
+
+    public void changeMerchantPassword(Session session, String oldPassword, String newPassword) {
+        if (session.client() != ClientKind.MERCHANT && session.client() != ClientKind.MER) {
+            throw new ApiException(404, "未知入口");
+        }
+        updateOwnPassword(session, oldPassword, newPassword, "merchant_account");
+    }
+
+    private void updateOwnPassword(Session session, String oldPassword, String newPassword, String table) {
         if (oldPassword == null || oldPassword.isBlank() || newPassword == null || newPassword.isBlank()) {
             throw new ApiException(400, "请填写旧密码和新密码");
         }
@@ -73,7 +84,7 @@ public class AuthService {
             throw new ApiException(400, "新密码不能与旧密码相同");
         }
         List<AccountRow> rows = jdbc.query(
-                "SELECT id, username, password_hash, real_name, avatar_url, status FROM platform_account WHERE id = ?",
+                "SELECT id, username, password_hash, real_name, NULL AS avatar_url, status FROM " + table + " WHERE id = ?",
                 (rs, rowNum) -> new AccountRow(
                         rs.getLong("id"),
                         rs.getString("username"),
@@ -95,7 +106,7 @@ public class AuthService {
             throw new ApiException(400, "旧密码不正确");
         }
         jdbc.update(
-                "UPDATE platform_account SET password_hash = ? WHERE id = ?",
+                "UPDATE " + table + " SET password_hash = ? WHERE id = ?",
                 passwordEncoder.encode(newPassword),
                 account.id()
         );

@@ -70,11 +70,15 @@ public class EntranceController {
             @RequestBody(required = false) PasswordBody body
     ) {
         ClientKind kind = require(client);
-        if (kind != ClientKind.PLATFORM) {
+        PasswordBody form = body == null ? new PasswordBody(null, null) : body;
+        Session current = session(request);
+        if (kind == ClientKind.PLATFORM) {
+            authService.changePassword(current, form.oldPassword(), form.newPassword());
+        } else if (kind == ClientKind.MERCHANT || kind == ClientKind.MER) {
+            authService.changeMerchantPassword(current, form.oldPassword(), form.newPassword());
+        } else {
             throw new ApiException(404, "未知入口");
         }
-        PasswordBody form = body == null ? new PasswordBody(null, null) : body;
-        authService.changePassword(session(request), form.oldPassword(), form.newPassword());
         return ApiResponse.ok(null);
     }
 

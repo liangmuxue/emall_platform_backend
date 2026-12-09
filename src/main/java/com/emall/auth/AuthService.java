@@ -56,6 +56,51 @@ public class AuthService {
         tokenStore.remove(session);
     }
 
+    public void changePassword(Session session, String oldPassword, String newPassword) {
+        if (session.client() != ClientKind.PLATFORM) {
+            throw new ApiException(404, "未知入口");
+        }
+        if (oldPassword == null || oldPassword.isBlank() || newPassword == null || newPassword.isBlank()) {
+            throw new ApiException(400, "请填写旧密码和新密码");
+        }
+        if (newPassword.length() < 6) {
+            throw new ApiException(400, "新密码至少 6 位");
+        }
+        if (newPassword.length() > 64) {
+            throw new ApiException(400, "新密码过长");
+        }
+        if (newPassword.equals(oldPassword)) {
+            throw new ApiException(400, "新密码不能与旧密码相同");
+        }
+        List<AccountRow> rows = jdbc.query(
+                "SELECT id, username, password_hash, real_name, avatar_url, status FROM platform_account WHERE id = ?",
+                (rs, rowNum) -> new AccountRow(
+                        rs.getLong("id"),
+                        rs.getString("username"),
+                        rs.getString("password_hash"),
+                        rs.getString("real_name"),
+                        rs.getString("avatar_url"),
+                        rs.getString("status")
+                ),
+                session.accountId()
+        );
+        if (rows.isEmpty()) {
+            throw new ApiException(400, "账号不存在");
+        }
+        AccountRow account = rows.get(0);
+        if (!"ENABLED".equals(account.status())) {
+            throw new ApiException(403, "账号已停用");
+        }
+        if (!passwordEncoder.matches(oldPassword, account.passwordHash())) {
+            throw new ApiException(400, "旧密码不正确");
+        }
+        jdbc.update(
+                "UPDATE platform_account SET password_hash = ? WHERE id = ?",
+                passwordEncoder.encode(newPassword),
+                account.id()
+        );
+    }
+
     public Map<String, Object> userInfo(Session session, String token) {
         boolean platform = session.client() == ClientKind.PLATFORM;
         boolean merchant = session.client() == ClientKind.MERCHANT || session.client() == ClientKind.MER;

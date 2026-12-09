@@ -63,6 +63,21 @@ public class EntranceController {
         return ApiResponse.ok(null);
     }
 
+    @PostMapping("/auth/password")
+    public ApiResponse<Void> changePassword(
+            @PathVariable String client,
+            HttpServletRequest request,
+            @RequestBody(required = false) PasswordBody body
+    ) {
+        ClientKind kind = require(client);
+        if (kind != ClientKind.PLATFORM) {
+            throw new ApiException(404, "未知入口");
+        }
+        PasswordBody form = body == null ? new PasswordBody(null, null) : body;
+        authService.changePassword(session(request), form.oldPassword(), form.newPassword());
+        return ApiResponse.ok(null);
+    }
+
     @GetMapping("/auth/codes")
     public ApiResponse<List<String>> codes(@PathVariable String client, HttpServletRequest request) {
         require(client);
@@ -103,5 +118,8 @@ public class EntranceController {
     }
 
     public record LoginBody(String username, String password, String mobile) {
+    }
+
+    public record PasswordBody(String oldPassword, String newPassword) {
     }
 }

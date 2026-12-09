@@ -248,14 +248,40 @@ public class MiniTradeController {
                     quantity
             ));
         }
-        MarketingService.Deal deal = marketing.price(memberId, shopId, lines, null, null);
+        MarketingService.Deal deal = dealFor(memberId, shopId, lines, body);
         BigDecimal goods = new BigDecimal(deal.goods());
         BigDecimal activity = new BigDecimal(deal.activity());
         BigDecimal fullReduction = new BigDecimal(deal.fullReduction());
         BigDecimal coupon = new BigDecimal(deal.coupon());
         BigDecimal discount = activity.add(fullReduction).add(coupon).setScale(2, RoundingMode.HALF_UP);
         BigDecimal payable = goods.subtract(discount).max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP);
-        return new Checkout(items, fromCart, shopId, deal, goods, fullReduction, coupon, discount, payable);
+        return new Checkout(items, fromCart, shopId, deal, goods, activity, fullReduction, coupon, discount, payable);
+    }
+
+    private MarketingService.Deal dealFor(long memberId, long shopId, List<MarketingService.SaleLine> lines, OrderBody body) {
+        boolean skip = body != null && Boolean.TRUE.equals(body.skipCoupon());
+        Long memberCouponId = !skip && body != null ? body.memberCouponId() : null;
+        Long templateId = !skip && body != null ? body.templateId() : null;
+        MarketingService.Deal deal = marketing.price(memberId, shopId, lines, memberCouponId, templateId);
+        if (skip || memberCouponId != null || templateId != null) {
+            return deal;
+        }
+        Map<String, Object> best = null;
+        BigDecimal bestAmount = BigDecimal.ZERO;
+        for (Map<String, Object> item : deal.coupons()) {
+            if (!Boolean.TRUE.equals(item.get("usable"))) {
+                continue;
+            }
+            BigDecimal amount = new BigDecimal(String.valueOf(item.get("amount")));
+            if (best == null || amount.compareTo(bestAmount) > 0) {
+                best = item;
+                bestAmount = amount;
+            }
+        }
+        if (best == null) {
+            return deal;
+        }
+        return marketing.price(memberId, shopId, lines, (Long) best.get("memberCouponId"), (Long) best.get("templateId"));
     }
 
     private record Checkout(
@@ -264,6 +290,7 @@ public class MiniTradeController {
             long shopId,
             MarketingService.Deal deal,
             BigDecimal goods,
+            BigDecimal activity,
             BigDecimal fullReduction,
             BigDecimal coupon,
             BigDecimal discount,
@@ -272,10 +299,32 @@ public class MiniTradeController {
         private Map<String, Object> view() {
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("goods", goods);
+            data.put("activity", activity);
+            data.put("activityName", deal.activityName());
             data.put("fullReduction", fullReduction);
             data.put("fullReductionName", deal.fullReductionName());
+            data.put("coupon", coupon);
+            data.put("couponName", deal.couponName());
+            data.put("coupons", couponRows(deal.coupons()));
             data.put("payable", payable);
             return data;
+        }
+
+        private static List<Map<String, Object>> couponRows(List<Map<String, Object>> source) {
+            List<Map<String, Object>> rows = new ArrayList<>();
+            for (Map<String, Object> item : source) {
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("memberCouponId", item.get("memberCouponId"));
+                row.put("templateId", item.get("templateId"));
+                row.put("name", item.get("name"));
+                row.put("amount", item.get("amount"));
+                row.put("threshold", item.get("threshold"));
+                row.put("usable", item.get("usable"));
+                row.put("reason", item.get("reason"));
+                row.put("selected", item.get("selected"));
+                rows.add(row);
+            }
+            return rows;
         }
     }
 
@@ -460,6 +509,15 @@ public class MiniTradeController {
     public record SelectionBody(Boolean selected) {
     }
 
-    public record OrderBody(Long skuId, Integer quantity, String fulfillmentMode, Long addressId, Long pickupPointId) {
+    public record OrderBody(
+            Long skuId,
+            Integer quantity,
+            String fulfillmentMode,
+            Long addressId,
+            Long pickupPointId,
+            Long memberCouponId,
+            Long templateId,
+            Boolean skipCoupon
+    ) {
     }
 }

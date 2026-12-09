@@ -341,6 +341,131 @@ public class MarketingService {
         jdbc.update("DELETE FROM order_coupon WHERE order_id = ?", orderId);
     }
 
+    public List<Map<String, Object>> productCoupons(Long memberId, long spuId) {
+        List<Map<String, Object>> products = jdbc.query("""
+                SELECT shop_id, category_id FROM product_spu WHERE id = ? AND sales_status = 'ON_SALE'
+                """, (rs, row) -> {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("shopId", rs.getLong("shop_id"));
+            item.put("categoryId", rs.getLong("category_id"));
+            return item;
+        }, spuId);
+        if (products.isEmpty()) {
+            return List.of();
+        }
+        long shopId = (Long) products.get(0).get("shopId");
+        long categoryId = (Long) products.get(0).get("categoryId");
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (Activity activity : loadActive(shopId)) {
+            if (!"COUPON".equals(activity.type()) || !coversProduct(activity, spuId, categoryId)) {
+                continue;
+            }
+            long templateId = activity.rule().path("templateId").asLong(0);
+            if (templateId <= 0) {
+                continue;
+            }
+            Map<String, Object> coupon = couponCard(templateId, memberId, activity);
+            if (coupon != null) {
+                result.add(coupon);
+            }
+        }
+        return result;
+    }
+
+    @Transactional
+    public void claimProductCoupon(long memberId, long templateId) {
+        if (!activeCouponTemplate(templateId)) {
+            throw new ApiException(400, "优惠券已失效");
+        }
+        claim(memberId, templateId);
+    }
+
+    private Map<String, Object> couponCard(long templateId, Long memberId, Activity activity) {
+        List<Map<String, Object>> templates = jdbc.query("""
+                SELECT valid_start_at, valid_end_at, per_member_limit
+                FROM coupon_template WHERE id = ? AND status = 'ACTIVE'
+                """, (rs, row) -> {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("start", rs.getTimestamp("valid_start_at"));
+            item.put("end", rs.getTimestamp("valid_end_at"));
+            item.put("limit", rs.getInt("per_member_limit"));
+            return item;
+        }, templateId);
+        if (templates.isEmpty()) {
+            return null;
+        }
+        int limit = (Integer) templates.get(0).get("limit");
+        int owned = 0;
+        if (memberId != null) {
+            Integer count = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM member_coupon WHERE coupon_template_id = ? AND member_id = ?",
+                    Integer.class, templateId, memberId
+            );
+            owned = count == null ? 0 : count;
+        }
+        boolean claimed = limit > 0 && owned >= limit;
+        boolean canClaim = memberId == null ? couponInStock(templateId) : claimable(templateId, memberId);
+        if (!canClaim && !claimed) {
+            return null;
+        }
+        BigDecimal amount = decimal(activity.rule(), "amount");
+        BigDecimal threshold = decimal(activity.rule(), "min");
+        String amountText = plain(amount);
+        String thresholdText = plain(threshold);
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("templateId", templateId);
+        item.put("name", activity.name());
+        item.put("amountText", amountText);
+        item.put("tag", threshold.signum() > 0 ? "满" + thresholdText + "减" + amountText : "减" + amountText);
+        item.put("condition", threshold.signum() > 0 ? "满" + thresholdText + "元可用" : "无门槛");
+        item.put("start", day((Timestamp) templates.get(0).get("start")));
+        item.put("end", day((Timestamp) templates.get(0).get("end")));
+        item.put("claimed", claimed);
+        return item;
+    }
+
+    private boolean coversProduct(Activity activity, long spuId, long categoryId) {
+        if ("ALL".equals(activity.scope())) {
+            return true;
+        }
+        long target = "CATEGORY".equals(activity.scope()) ? categoryId : spuId;
+        for (JsonNode id : activity.scopeJson().path("ids")) {
+            if (id.asLong() == target) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean couponInStock(long templateId) {
+        Timestamp now = Timestamp.valueOf(LocalDateTime.now());
+        Integer count = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM coupon_template t
+                WHERE t.id = ? AND t.status = 'ACTIVE' AND t.valid_start_at <= ? AND t.valid_end_at >= ?
+                  AND (t.total_quantity IS NULL OR t.received_quantity < t.total_quantity)
+                """, Integer.class, templateId, now, now);
+        return count != null && count > 0;
+    }
+
+    private boolean activeCouponTemplate(long templateId) {
+        Timestamp now = Timestamp.valueOf(LocalDateTime.now());
+        Integer count = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM marketing_activity
+                WHERE activity_type = 'COUPON' AND status = 'ACTIVE'
+                  AND start_at <= ? AND end_at >= ?
+                  AND CAST(JSON_UNQUOTE(JSON_EXTRACT(rule_json, '$.templateId')) AS UNSIGNED) = ?
+                """, Integer.class, now, now, templateId);
+        return count != null && count > 0;
+    }
+
+    private static String plain(BigDecimal value) {
+        return (value == null ? BigDecimal.ZERO : value).stripTrailingZeros().toPlainString();
+    }
+
+    private static String day(Timestamp value) {
+        return value == null ? "" : value.toLocalDateTime().format(DateTimeFormatter.ofPattern("yyyy.MM.dd"));
+    }
+
     private long claim(long memberId, long templateId) {
         List<Map<String, Object>> templates = jdbc.query("""
                 SELECT total_quantity, received_quantity, per_member_limit, valid_end_at, status

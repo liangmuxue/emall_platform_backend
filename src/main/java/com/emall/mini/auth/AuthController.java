@@ -27,11 +27,13 @@ public class AuthController {
     private final JdbcTemplate jdbc;
     private final MemberToken tokens;
     private final WechatAuthService wechat;
+    private final MiniReferralService referral;
 
-    public AuthController(JdbcTemplate jdbc, MemberToken tokens, WechatAuthService wechat) {
+    public AuthController(JdbcTemplate jdbc, MemberToken tokens, WechatAuthService wechat, MiniReferralService referral) {
         this.jdbc = jdbc;
         this.tokens = tokens;
         this.wechat = wechat;
+        this.referral = referral;
     }
 
     @GetMapping("/api/c/health")
@@ -65,6 +67,7 @@ public class AuthController {
         jdbc.update("UPDATE member_account SET last_login_at = NOW() WHERE id = ?", id);
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("token", tokens.issue(id, nickname));
+        data.put("id", id);
         data.put("nickname", nickname);
         data.put("level", rows.get(0).get("level"));
         data.put("mobile", mobile);
@@ -79,9 +82,12 @@ public class AuthController {
         long id;
         String nickname;
         Object level;
+        boolean created = false;
         if (rows.isEmpty()) {
             nickname = "会员" + mobile.substring(mobile.length() - 4);
-            id = createMember(mobile, nickname, openid);
+            Created member = createMember(mobile, nickname, openid);
+            id = member.id();
+            created = member.created();
             level = "普通会员";
         } else {
             if (!"ENABLED".equals(rows.get(0).get("status"))) {
@@ -93,8 +99,13 @@ public class AuthController {
             jdbc.update("UPDATE member_account SET last_login_at = NOW() WHERE id = ?", id);
             bindOpenid(id, openid);
         }
+        if (created && body != null) {
+            referral.bindNewMember(id, body.inviterId(), body.channel(), body.sourceType(), body.sourceId());
+        }
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("token", tokens.issue(id, nickname));
+        data.put("id", id);
+        data.put("created", created);
         data.put("nickname", nickname);
         data.put("level", level);
         data.put("mobile", mobile);
@@ -115,7 +126,7 @@ public class AuthController {
         }, mobile);
     }
 
-    private long createMember(String mobile, String nickname, String openid) {
+    private Created createMember(String mobile, String nickname, String openid) {
         String[] bound = new String[] { openid == null ? "" : openid };
         for (int attempt = 0; attempt < 2; attempt++) {
             String current = bound[0];
@@ -141,11 +152,11 @@ public class AuthController {
                 if (key == null) {
                     throw new ApiException(500, "登录没有完成");
                 }
-                return key.longValue();
+                return new Created(key.longValue(), true);
             } catch (DataIntegrityViolationException exception) {
                 List<Map<String, Object>> rows = findMember(mobile);
                 if (!rows.isEmpty()) {
-                    return ((Number) rows.get(0).get("id")).longValue();
+                    return new Created(((Number) rows.get(0).get("id")).longValue(), false);
                 }
                 bound[0] = "";
             }
@@ -182,6 +193,7 @@ public class AuthController {
                 FROM member_account WHERE id = ?
                 """, (rs, row) -> {
             Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", id);
             item.put("nickname", rs.getString("nickname"));
             item.put("mobile", rs.getString("mobile"));
             item.put("level", rs.getString("member_level"));
@@ -198,6 +210,16 @@ public class AuthController {
     public record LoginBody(String mobile) {
     }
 
-    public record WechatPhoneBody(String code, String loginCode) {
+    public record WechatPhoneBody(
+            String code,
+            String loginCode,
+            Long inviterId,
+            String channel,
+            String sourceType,
+            Long sourceId
+    ) {
+    }
+
+    private record Created(long id, boolean created) {
     }
 }

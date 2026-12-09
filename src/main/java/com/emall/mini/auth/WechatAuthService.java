@@ -5,6 +5,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 import com.emall.api.ApiException;
@@ -104,6 +105,38 @@ public class WechatAuthService {
             return json.readTree(response.body());
         } catch (Exception exception) {
             throw new ApiException(502, "微信登录暂时不可用");
+        }
+    }
+
+    private Map<String, Object> codePayload(String scene, String page) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("scene", scene);
+        payload.put("page", page);
+        payload.put("check_path", false);
+        payload.put("width", 280);
+        return payload;
+    }
+
+    public byte[] unlimitedCode(String scene, String page) {
+        ready();
+        try {
+            HttpRequest request = HttpRequest.newBuilder(URI.create(
+                            "https://api.weixin.qq.com/wxa/getwxacodeunlimit?access_token=" + accessToken()
+                    ))
+                    .timeout(Duration.ofSeconds(12))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(codePayload(scene, page))))
+                    .build();
+            HttpResponse<byte[]> response = http.send(request, HttpResponse.BodyHandlers.ofByteArray());
+            byte[] body = response.body();
+            if (body == null || body.length == 0 || body[0] == '{') {
+                throw new ApiException(502, "分享码暂时生成不了");
+            }
+            return body;
+        } catch (ApiException exception) {
+            throw exception;
+        } catch (Exception exception) {
+            throw new ApiException(502, "分享码暂时生成不了");
         }
     }
 

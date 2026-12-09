@@ -357,7 +357,14 @@ public class MarketingService {
         long categoryId = (Long) products.get(0).get("categoryId");
         List<Map<String, Object>> result = new ArrayList<>();
         for (Activity activity : loadActive(shopId)) {
-            if (!"COUPON".equals(activity.type()) || !coversProduct(activity, spuId, categoryId)) {
+            if (!coversProduct(activity, spuId, categoryId)) {
+                continue;
+            }
+            if ("FULL_REDUCTION".equals(activity.type())) {
+                result.add(reductionCard(activity));
+                continue;
+            }
+            if (!"COUPON".equals(activity.type())) {
                 continue;
             }
             long templateId = activity.rule().path("templateId").asLong(0);
@@ -417,10 +424,42 @@ public class MarketingService {
         item.put("name", activity.name());
         item.put("amountText", amountText);
         item.put("tag", threshold.signum() > 0 ? "满" + thresholdText + "减" + amountText : "减" + amountText);
+        item.put("key", "c" + templateId);
+        item.put("kind", "COUPON");
+        item.put("mark", "券");
+        item.put("badge", "商品券");
         item.put("condition", threshold.signum() > 0 ? "满" + thresholdText + "元可用" : "无门槛");
-        item.put("start", day((Timestamp) templates.get(0).get("start")));
-        item.put("end", day((Timestamp) templates.get(0).get("end")));
+        String start = day((Timestamp) templates.get(0).get("start"));
+        String end = day((Timestamp) templates.get(0).get("end"));
+        item.put("start", start);
+        item.put("end", end);
+        item.put("hint", start + "–" + end);
         item.put("claimed", claimed);
+        item.put("claimable", canClaim);
+        return item;
+    }
+
+    private Map<String, Object> reductionCard(Activity activity) {
+        BigDecimal threshold = decimal(activity.rule(), "threshold");
+        BigDecimal cut = decimal(activity.rule(), "cut");
+        boolean each = "每满一次减".equals(activity.rule().path("mode").asText());
+        String thresholdText = plain(threshold);
+        String cutText = plain(cut);
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("key", "r" + activity.id());
+        item.put("kind", "REDUCTION");
+        item.put("templateId", 0);
+        item.put("mark", "减");
+        item.put("badge", "满减");
+        item.put("name", activity.name());
+        item.put("amountText", cutText);
+        item.put("tag", (each ? "每满" : "满") + thresholdText + "减" + cutText);
+        item.put("condition", each ? "每满" + thresholdText + "元可减" : "满" + thresholdText + "元可用");
+        item.put("start", "");
+        item.put("end", "");
+        item.put("hint", "ALL".equals(activity.scope()) ? "全店商品，结算时自动减免" : "指定商品，结算时自动减免");
+        item.put("claimed", false);
+        item.put("claimable", false);
         return item;
     }
 

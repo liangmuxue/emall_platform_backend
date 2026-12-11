@@ -76,7 +76,8 @@ public class MiniPointsController {
                 body.productScore() == null ? 0 : body.productScore(),
                 body.deliveryScore() == null ? 0 : body.deliveryScore(),
                 body.speedScore() == null ? 0 : body.speedScore(),
-                body.images()
+                body.images(),
+                Boolean.TRUE.equals(body.anonymous())
         );
         return ApiResponse.ok(Map.of("ok", true));
     }
@@ -117,8 +118,14 @@ public class MiniPointsController {
             Integer productScore,
             Integer deliveryScore,
             Integer speedScore,
-            java.util.List<String> images
+            java.util.List<String> images,
+            Boolean anonymous
     ) {
+    }
+
+    @GetMapping("/api/c/points/reviews/{orderId}")
+    public ApiResponse<Map<String, Object>> reviewTarget(@PathVariable long orderId) {
+        return ApiResponse.ok(points.reviewTarget(MemberContext.id(), orderId));
     }
 
     public record ExchangeBody(String giftId) {

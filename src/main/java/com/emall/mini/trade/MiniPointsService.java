@@ -213,6 +213,26 @@ public class MiniPointsService {
         return tasks(memberId);
     }
 
+    public Map<String, Object> reviewTarget(long memberId, long orderId) {
+        List<Map<String, Object>> rows = jdbc.query("""
+                SELECT i.product_name_snapshot, i.image_url_snapshot
+                FROM sales_order o
+                JOIN sales_order_item i ON i.order_id = o.id
+                WHERE o.id = ? AND o.member_id = ? AND o.order_status = 'COMPLETED'
+                ORDER BY i.id
+                LIMIT 1
+                """, (rs, row) -> {
+            Map<String, Object> item = new java.util.LinkedHashMap<>();
+            item.put("productName", rs.getString("product_name_snapshot"));
+            item.put("imageUrl", rs.getString("image_url_snapshot") == null ? "" : rs.getString("image_url_snapshot"));
+            return item;
+        }, orderId, memberId);
+        if (rows.isEmpty()) {
+            throw new ApiException(400, "该订单暂不可评价");
+        }
+        return rows.get(0);
+    }
+
     @Transactional
     public void review(
             long memberId,
@@ -221,7 +241,8 @@ public class MiniPointsService {
             int productScore,
             int deliveryScore,
             int speedScore,
-            List<String> images
+            List<String> images,
+            boolean anonymous
     ) {
         if (text == null || text.isBlank()) {
             throw new ApiException(400, "请填写评论");
@@ -250,8 +271,8 @@ public class MiniPointsService {
         jdbc.update(connection -> {
             var statement = connection.prepareStatement("""
                     INSERT INTO product_review
-                    (order_id, member_id, review_content, product_score, delivery_score, speed_score, status)
-                    VALUES (?, ?, ?, ?, ?, ?, 'VISIBLE')
+                    (order_id, member_id, review_content, product_score, delivery_score, speed_score, anonymous, status)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'VISIBLE')
                     """, new String[]{"id"});
             statement.setLong(1, orderId);
             statement.setLong(2, memberId);
@@ -259,6 +280,7 @@ public class MiniPointsService {
             statement.setInt(4, product);
             statement.setInt(5, delivery);
             statement.setInt(6, speed);
+            statement.setInt(7, anonymous ? 1 : 0);
             return statement;
         }, keys);
         Number reviewId = keys.getKey();

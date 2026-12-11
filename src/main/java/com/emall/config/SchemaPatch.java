@@ -62,6 +62,11 @@ public class SchemaPatch implements ApplicationRunner {
                 "speed_score",
                 "ALTER TABLE product_review ADD COLUMN speed_score TINYINT UNSIGNED NULL COMMENT '送货速度，1到5星' AFTER delivery_score"
         );
+        addColumn(
+                "product_review",
+                "anonymous",
+                "ALTER TABLE product_review ADD COLUMN anonymous TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 表示匿名，商品页不显示昵称' AFTER speed_score"
+        );
         if (columnRequired("product_sku", "unit_name")) {
             jdbc.update(
                     "ALTER TABLE product_sku MODIFY unit_name VARCHAR(20) NULL COMMENT '可售规格的单位，分组规格为空'"

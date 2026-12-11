@@ -27,6 +27,20 @@ public class MiniCatalogService {
         this.jdbc = jdbc;
     }
 
+    public List<Map<String, Object>> categories() {
+        return jdbc.query("""
+                SELECT id, category_name
+                FROM product_category
+                WHERE parent_id IS NULL AND status = 'ENABLED'
+                ORDER BY sort_no, id
+                """, (rs, row) -> {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", rs.getLong("id"));
+            item.put("name", rs.getString("category_name"));
+            return item;
+        });
+    }
+
     public List<Map<String, Object>> products(String tab) {
         List<Map<String, Object>> all = loadOnSale();
         if (tab == null || tab.isBlank() || "all".equals(tab)) {
@@ -182,7 +196,8 @@ public class MiniCatalogService {
     private List<Map<String, Object>> loadOnSale() {
         List<Map<String, Object>> rows = jdbc.query("""
                 SELECT s.id, s.product_name, s.subtitle, s.points_zone, s.is_new, s.is_hot, s.is_home_recommend,
-                       s.sold_count + s.fake_sold_count sold_count, c.category_name, parent.category_name parent_name,
+                       s.sold_count + s.fake_sold_count sold_count, s.category_id, c.category_name,
+                       c.parent_id, parent.category_name parent_name,
                        k.id sku_id, k.sale_price, k.market_price, k.member_price
                 FROM product_spu s
                 JOIN product_category c ON c.id = s.category_id
@@ -195,22 +210,27 @@ public class MiniCatalogService {
                   )
                   AND NOT EXISTS (SELECT 1 FROM product_sku child WHERE child.parent_sku_id = k.id)
                 ORDER BY s.id, k.sale_price, k.id
-                """, (rs, row) -> card(
-                rs.getLong("id"),
-                rs.getString("product_name"),
-                rs.getString("subtitle"),
-                rs.getString("category_name"),
-                rs.getString("parent_name"),
-                rs.getString("points_zone"),
-                rs.getInt("is_new") == 1,
-                rs.getInt("is_hot") == 1,
-                rs.getInt("is_home_recommend") == 1,
-                rs.getInt("sold_count"),
-                rs.getLong("sku_id"),
-                rs.getBigDecimal("sale_price"),
-                rs.getBigDecimal("market_price"),
-                rs.getBigDecimal("member_price")
-        ));
+                """, (rs, row) -> {
+            Map<String, Object> item = card(
+                    rs.getLong("id"),
+                    rs.getString("product_name"),
+                    rs.getString("subtitle"),
+                    rs.getString("category_name"),
+                    rs.getString("parent_name"),
+                    rs.getString("points_zone"),
+                    rs.getInt("is_new") == 1,
+                    rs.getInt("is_hot") == 1,
+                    rs.getInt("is_home_recommend") == 1,
+                    rs.getInt("sold_count"),
+                    rs.getLong("sku_id"),
+                    rs.getBigDecimal("sale_price"),
+                    rs.getBigDecimal("market_price"),
+                    rs.getBigDecimal("member_price")
+            );
+            item.put("categoryId", rs.getLong("category_id"));
+            item.put("parentId", rs.getObject("parent_id") == null ? null : rs.getLong("parent_id"));
+            return item;
+        });
         Map<Long, Map<String, Object>> first = new LinkedHashMap<>();
         for (Map<String, Object> row : rows) {
             first.putIfAbsent(((Number) row.get("id")).longValue(), row);
@@ -326,6 +346,10 @@ public class MiniCatalogService {
     }
 
     private static boolean matches(Map<String, Object> item, String tab) {
+        if (tab.chars().allMatch(Character::isDigit)) {
+            long id = Long.parseLong(tab);
+            return sameId(item.get("categoryId"), id) || sameId(item.get("parentId"), id);
+        }
         String category = item.get("categoryName") + " " + item.get("parentName");
         return switch (tab) {
             case "supplement" -> category.contains("保健");
@@ -333,8 +357,12 @@ public class MiniCatalogService {
             case "farm" -> category.contains("农渔");
             case "new" -> truth(item, "isNew");
             case "flash" -> truth(item, "isHot");
-            default -> true;
+            default -> category.contains(tab);
         };
+    }
+
+    private static boolean sameId(Object value, long id) {
+        return value instanceof Number number && number.longValue() == id;
     }
 
     private static List<String> services(String raw) {

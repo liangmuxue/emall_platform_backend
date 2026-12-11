@@ -34,6 +34,11 @@ public class MiniCatalogController {
         return ApiResponse.ok(data);
     }
 
+    @GetMapping("/api/c/categories")
+    public ApiResponse<List<Map<String, Object>>> categories() {
+        return ApiResponse.ok(catalog.categories());
+    }
+
     @GetMapping("/api/c/products")
     public ApiResponse<List<Map<String, Object>>> products(@RequestParam(required = false) String tab) {
         return ApiResponse.ok(catalog.products(tab));

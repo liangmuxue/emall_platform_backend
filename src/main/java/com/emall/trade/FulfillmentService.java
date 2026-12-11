@@ -461,6 +461,7 @@ public class FulfillmentService {
             case "WAIT_RECEIVE" -> "待收货";
             case "COMPLETED" -> "已完成";
             case "CANCELLED" -> "已关闭";
+            case "REFUNDING" -> "退款中";
             case "REFUNDED" -> "已退款";
             default -> status;
         };

@@ -5,6 +5,7 @@ import java.util.Map;
 
 import com.emall.api.ApiResponse;
 import com.emall.auth.Session;
+import com.emall.trade.AfterSaleService;
 import com.emall.trade.FulfillmentService;
 import com.emall.trade.FulfillmentService.CodeBody;
 import jakarta.servlet.http.HttpServletRequest;
@@ -18,9 +19,11 @@ import org.springframework.web.bind.annotation.RestController;
 public class FulfillmentController {
 
     private final FulfillmentService fulfillment;
+    private final AfterSaleService afterSale;
 
-    public FulfillmentController(FulfillmentService fulfillment) {
+    public FulfillmentController(FulfillmentService fulfillment, AfterSaleService afterSale) {
         this.fulfillment = fulfillment;
+        this.afterSale = afterSale;
     }
 
     @GetMapping({"/api/merchant/orders", "/api/mer/orders"})
@@ -41,6 +44,11 @@ public class FulfillmentController {
     @PostMapping({"/api/merchant/orders/{id}/arrive", "/api/mer/orders/{id}/arrive"})
     public ApiResponse<Map<String, Object>> arrive(HttpServletRequest request, @PathVariable long id) {
         return ApiResponse.ok(fulfillment.arrive(account(request), id));
+    }
+
+    @PostMapping({"/api/merchant/orders/{id}/refund", "/api/mer/orders/{id}/refund"})
+    public ApiResponse<Map<String, Object>> refund(HttpServletRequest request, @PathVariable long id) {
+        return ApiResponse.ok(afterSale.merchantRefund(account(request), id));
     }
 
     @GetMapping("/api/pickup/orders")

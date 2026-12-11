@@ -45,6 +45,12 @@ emall:
   oss-access-key-secret: ${EMALL_OSS_ACCESS_KEY_SECRET:}
   wx-app-id: ${EMALL_WX_APP_ID:wxf1fcfb6d3598ad80}
   wx-app-secret: ${EMALL_WX_APP_SECRET:}
+  wx-pay-mch-id: ${EMALL_WX_PAY_MCH_ID:}
+  wx-pay-cert-serial: ${EMALL_WX_PAY_CERT_SERIAL:}
+  wx-pay-api-v3-key: ${EMALL_WX_PAY_API_V3_KEY:}
+  wx-pay-private-key: ${EMALL_WX_PAY_PRIVATE_KEY:}
+  wx-pay-private-key-path: ${EMALL_WX_PAY_PRIVATE_KEY_PATH:}
+  wx-pay-notify-url: ${EMALL_WX_PAY_NOTIFY_URL:https://emall.ss-cas.com/api/c/pay/wechat/notify}
   advisor-embed-model: bge-m3
   advisor-collection: health_knowledge
   advisor-product-collection: product_advice

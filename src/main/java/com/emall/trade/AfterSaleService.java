@@ -13,11 +13,15 @@ import java.util.concurrent.ThreadLocalRandom;
 
 import com.emall.api.ApiException;
 import com.emall.catalog.CatalogService;
+import com.emall.mini.trade.WechatPayClient;
+import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 public class AfterSaleService {
@@ -30,11 +34,21 @@ public class AfterSaleService {
     private final JdbcTemplate jdbc;
     private final CatalogService catalog;
     private final MarketingService marketing;
+    private final WechatPayClient wechat;
+    private final TransactionTemplate transactions;
 
-    public AfterSaleService(JdbcTemplate jdbc, CatalogService catalog, MarketingService marketing) {
+    public AfterSaleService(
+            JdbcTemplate jdbc,
+            CatalogService catalog,
+            MarketingService marketing,
+            WechatPayClient wechat,
+            PlatformTransactionManager manager
+    ) {
         this.jdbc = jdbc;
         this.catalog = catalog;
         this.marketing = marketing;
+        this.wechat = wechat;
+        this.transactions = new TransactionTemplate(manager);
     }
 
     public List<Map<String, Object>> merchantList(long accountId) {
@@ -47,25 +61,30 @@ public class AfterSaleService {
         return detail(id, "a.shop_id = ?", shopId);
     }
 
-    @Transactional
     public Map<String, Object> agree(long accountId, long id, String reply) {
         long shopId = catalog.merchantShopId(accountId);
-        CaseRow row = lockCase(id, "a.shop_id = ?", shopId);
-        if (!"PENDING_MERCHANT".equals(row.status())) {
-            throw new ApiException(400, "这单售后已经处理过");
-        }
         String note = optional(reply);
-        if ("RETURN_REFUND".equals(row.type())) {
-            jdbc.update("""
-                    UPDATE after_sale
-                    SET status = 'WAIT_RETURN', merchant_reply = ?, merchant_handled_by = ?, merchant_handled_at = NOW()
-                    WHERE id = ?
-                    """, note, accountId, id);
+        boolean money = Boolean.TRUE.equals(transactions.execute(status -> {
+            CaseRow row = lockCase(id, "a.shop_id = ?", shopId);
+            if (!"PENDING_MERCHANT".equals(row.status())) {
+                throw new ApiException(400, "这单售后已经处理过");
+            }
+            if ("RETURN_REFUND".equals(row.type())) {
+                jdbc.update("""
+                        UPDATE after_sale
+                        SET status = 'WAIT_RETURN', merchant_reply = ?, merchant_handled_by = ?, merchant_handled_at = NOW()
+                        WHERE id = ?
+                        """, note, accountId, id);
+                return false;
+            }
+            markHandled(id, accountId, note);
+            stage(row, !PICKED.contains(row.orderStatus()));
+            return true;
+        }));
+        if (!money) {
             return detail(id, "a.shop_id = ?", shopId);
         }
-        markHandled(id, accountId, note);
-        refund(row, !PICKED.contains(row.orderStatus()));
-        return detail(id, "a.shop_id = ?", shopId);
+        return collect(id, "a.shop_id = ?", shopId);
     }
 
     @Transactional
@@ -87,18 +106,19 @@ public class AfterSaleService {
         return detail(id, "a.shop_id = ?", shopId);
     }
 
-    @Transactional
     public Map<String, Object> receiveReturn(long accountId, long id) {
         long shopId = catalog.merchantShopId(accountId);
-        CaseRow row = lockCase(id, "a.shop_id = ?", shopId);
-        if (!"WAIT_RETURN".equals(row.status())) {
-            throw new ApiException(400, "这单还没到确认收货");
-        }
-        if (row.trackingNo() == null || row.trackingNo().isBlank()) {
-            throw new ApiException(400, "顾客还没填写退货单号");
-        }
-        refund(row, true);
-        return detail(id, "a.shop_id = ?", shopId);
+        transactions.executeWithoutResult(status -> {
+            CaseRow row = lockCase(id, "a.shop_id = ?", shopId);
+            if (!"WAIT_RETURN".equals(row.status())) {
+                throw new ApiException(400, "这单还没到确认收货");
+            }
+            if (row.trackingNo() == null || row.trackingNo().isBlank()) {
+                throw new ApiException(400, "顾客还没填写退货单号");
+            }
+            stage(row, true);
+        });
+        return collect(id, "a.shop_id = ?", shopId);
     }
 
     public List<Map<String, Object>> platformList() {
@@ -109,12 +129,7 @@ public class AfterSaleService {
         return detail(id, "1 = 1");
     }
 
-    @Transactional
     public Map<String, Object> verdict(long accountId, long id, String support, String result) {
-        CaseRow row = lockCase(id, "1 = 1");
-        if (!"ARBITRATING".equals(row.status())) {
-            throw new ApiException(400, "这单不在仲裁中");
-        }
         String decision = required(result, "请填写仲裁说明");
         if (decision.length() > 200) {
             throw new ApiException(400, "仲裁说明不能超过 200 字");
@@ -123,16 +138,55 @@ public class AfterSaleService {
         if (!buyer && !"MERCHANT".equalsIgnoreCase(text(support))) {
             throw new ApiException(400, "请选择支持顾客或支持商家");
         }
-        jdbc.update("""
-                UPDATE after_sale
-                SET arbitration_result = ?, arbitrated_by = ?, arbitrated_at = NOW(),
-                    status = ?
-                WHERE id = ?
-                """, decision, accountId, buyer ? row.status() : "CLOSED", id);
-        if (buyer) {
-            refund(row, "RETURN_REFUND".equals(row.type()) || !PICKED.contains(row.orderStatus()));
+        boolean money = Boolean.TRUE.equals(transactions.execute(status -> {
+            CaseRow row = lockCase(id, "1 = 1");
+            if (!"ARBITRATING".equals(row.status())) {
+                throw new ApiException(400, "这单不在仲裁中");
+            }
+            jdbc.update("""
+                    UPDATE after_sale
+                    SET arbitration_result = ?, arbitrated_by = ?, arbitrated_at = NOW(),
+                        status = ?
+                    WHERE id = ?
+                    """, decision, accountId, buyer ? row.status() : "CLOSED", id);
+            if (!buyer) {
+                return false;
+            }
+            stage(row, "RETURN_REFUND".equals(row.type()) || !PICKED.contains(row.orderStatus()));
+            return true;
+        }));
+        if (!money) {
+            return detail(id, "1 = 1");
         }
-        return detail(id, "1 = 1");
+        return collect(id, "1 = 1");
+    }
+
+    public Map<String, Object> merchantRefund(long accountId, long orderId) {
+        long shopId = catalog.merchantShopId(accountId);
+        long caseId = transactions.execute(status -> openMerchantCase(accountId, shopId, orderId));
+        return collect(caseId, "a.shop_id = ?", shopId);
+    }
+
+    public Map<String, Object> refresh(long accountId, long id) {
+        long shopId = catalog.merchantShopId(accountId);
+        return collect(id, "a.shop_id = ?", shopId);
+    }
+
+    public void notifyRefund(JsonNode transaction) {
+        String state = transaction.path("refund_status").asText("");
+        String paymentNo = transaction.path("out_refund_no").asText("");
+        if (paymentNo.isBlank()) {
+            return;
+        }
+        if ("SUCCESS".equals(state)) {
+            int fen = transaction.path("amount").path("refund").asInt(-1);
+            String refundId = transaction.path("refund_id").asText("");
+            transactions.executeWithoutResult(status -> finishNotified(paymentNo, refundId, fen));
+            return;
+        }
+        if ("CLOSED".equals(state) || "ABNORMAL".equals(state)) {
+            transactions.executeWithoutResult(status -> failNotified(paymentNo));
+        }
     }
 
     private void markHandled(long id, long accountId, String note) {
@@ -143,7 +197,137 @@ public class AfterSaleService {
                 """, note, accountId, id);
     }
 
-    private void refund(CaseRow row, boolean restoreStock) {
+    private long openMerchantCase(long accountId, long shopId, long orderId) {
+        OrderRow order = lockShopOrder(shopId, orderId);
+        if (!REFUNDABLE.contains(order.status()) && !"REFUNDING".equals(order.status())) {
+            throw new ApiException(400, "这笔订单现在不能退款");
+        }
+        List<Long> running = jdbc.query(
+                "SELECT id FROM after_sale WHERE order_id = ? AND status = 'REFUNDING' ORDER BY id DESC LIMIT 1",
+                (rs, index) -> rs.getLong("id"),
+                orderId
+        );
+        if (!running.isEmpty()) {
+            return running.get(0);
+        }
+        Integer open = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM after_sale
+                WHERE order_id = ? AND status IN ('PENDING_MERCHANT', 'WAIT_RETURN', 'ARBITRATING')
+                """, Integer.class, orderId);
+        if (open != null && open > 0) {
+            throw new ApiException(400, "这单已有售后，请到售后处理里退款");
+        }
+        List<ItemLine> requests = new ArrayList<>();
+        for (ItemRow item : itemMap(order.id()).values()) {
+            int left = item.quantity() - item.refundedQty();
+            if (left > 0) {
+                requests.add(new ItemLine(item.id(), left));
+            }
+        }
+        if (requests.isEmpty()) {
+            throw new ApiException(400, "这单没有可退商品了");
+        }
+        List<RefundLine> lines = selected(order, requests);
+        BigDecimal amount = order.payable().signum() <= 0 ? BigDecimal.ZERO : cap(order, lines);
+        BigDecimal base = BigDecimal.ZERO;
+        for (RefundLine line : lines) {
+            base = base.add(line.amount());
+        }
+        long caseId = insertCase(order, order.memberId(), "REFUND_ONLY", "OTHER", "商家主动退款", amount);
+        split(caseId, lines, amount, base.signum() == 0 ? BigDecimal.ONE : base);
+        jdbc.update("""
+                UPDATE after_sale
+                SET merchant_reply = '商家主动退款', merchant_handled_by = ?, merchant_handled_at = NOW()
+                WHERE id = ?
+                """, accountId, caseId);
+        stage(lockCase(caseId, "a.shop_id = ?", shopId), !PICKED.contains(order.status()));
+        return caseId;
+    }
+
+    private void stage(CaseRow row, boolean restoreStock) {
+        if ("REFUNDED".equals(row.status())) {
+            return;
+        }
+        if (fen(row.amount()) > 0 && !wechat.ready()) {
+            throw new ApiException(503, "微信支付还没有配置");
+        }
+        if (fen(row.amount()) <= 0) {
+            if (restoreStock) {
+                noteRestore(row);
+            }
+            complete(row, "");
+            return;
+        }
+        ensurePayment(row);
+        if (!"REFUNDING".equals(row.orderStatus()) && !"REFUNDED".equals(row.orderStatus())) {
+            jdbc.update(
+                    "UPDATE sales_order SET order_status = 'REFUNDING' WHERE id = ? AND order_status = ?",
+                    row.orderId(),
+                    row.orderStatus()
+            );
+            jdbc.update("""
+                    INSERT INTO order_status_log
+                    (order_id, from_status, to_status, action, remark, operator_type)
+                    VALUES (?, ?, 'REFUNDING', 'REFUND', ?, 'SYSTEM')
+                    """, row.orderId(), row.orderStatus(), restoreStock ? "退款处理中，退回库存" : "退款处理中");
+        }
+        jdbc.update(
+                "UPDATE after_sale SET status = 'REFUNDING' WHERE id = ? AND status <> 'REFUNDED'",
+                row.id()
+        );
+    }
+
+    private Map<String, Object> collect(long id, String where, Object... scope) {
+        CaseRow row = transactions.execute(status -> lockCase(id, where, scope));
+        if (row == null || "REFUNDED".equals(row.status()) || !"REFUNDING".equals(row.status())) {
+            return detail(id, where, scope);
+        }
+        if (fen(row.amount()) <= 0) {
+            transactions.executeWithoutResult(status -> complete(lockCase(id, where, scope), ""));
+            return detail(id, where, scope);
+        }
+        String paymentNo = paymentNo(id);
+        WechatPayClient.RefundTicket ticket = wechat.findRefund(paymentNo);
+        if (ticket == null) {
+            ticket = wechat.refund(row.orderNo(), paymentNo, fen(row.amount()), fen(row.payable()));
+        }
+        if ("SUCCESS".equals(ticket.status())) {
+            String refundId = ticket.refundId() == null ? "" : ticket.refundId();
+            transactions.executeWithoutResult(status -> complete(lockCase(id, where, scope), refundId));
+        } else if ("CLOSED".equals(ticket.status()) || "ABNORMAL".equals(ticket.status())) {
+            transactions.executeWithoutResult(status -> fail(lockCase(id, where, scope)));
+            throw new ApiException(400, "微信退款没有成功，可以再试一次");
+        }
+        return detail(id, where, scope);
+    }
+
+    private void finishNotified(String paymentNo, String refundId, int refundFen) {
+        CaseRow row = lockByPayment(paymentNo);
+        if (row == null) {
+            throw new ApiException(404, "退款单不存在");
+        }
+        if ("REFUNDED".equals(row.status())) {
+            return;
+        }
+        if (fen(row.amount()) != refundFen) {
+            throw new ApiException(400, "退款金额不一致");
+        }
+        complete(row, refundId);
+    }
+
+    private void failNotified(String paymentNo) {
+        CaseRow row = lockByPayment(paymentNo);
+        if (row == null || "REFUNDED".equals(row.status())) {
+            return;
+        }
+        fail(row);
+    }
+
+    private void complete(CaseRow row, String refundId) {
+        if (row == null || "REFUNDED".equals(row.status())) {
+            return;
+        }
+        boolean restoreStock = shouldRestore(row);
         List<RefundLine> lines = jdbc.query("""
                 SELECT i.order_item_id, i.refund_qty, i.refund_amount, k.sku_id, k.spu_id
                 FROM after_sale_item i
@@ -171,12 +355,27 @@ public class AfterSaleService {
             }
         }
         adjustPoints(row);
-        String paymentNo = nextNo("RF");
-        jdbc.update("""
-                INSERT INTO payment_record
-                (payment_no, member_id, order_id, trade_type, pay_channel, amount, status, third_party_no, related_no, paid_at)
-                VALUES (?, ?, ?, 'REFUND', 'WECHAT', ?, 'SUCCESS', ?, ?, NOW())
-                """, paymentNo, row.memberId(), row.orderId(), row.amount(), "LOCAL-" + paymentNo, row.no());
+        String paymentNo = recordedPaymentNo(row.id());
+        if (row.amount().signum() > 0) {
+            if (paymentNo == null) {
+                throw new ApiException(500, "退款单号还没有生成");
+            }
+            int paid = jdbc.update("""
+                    UPDATE payment_record
+                    SET status = 'SUCCESS', third_party_no = ?, paid_at = NOW()
+                    WHERE payment_no = ? AND status = 'PENDING'
+                    """, refundId == null || refundId.isBlank() ? null : refundId, paymentNo);
+            if (paid == 0 && !"SUCCESS".equals(paymentState(paymentNo))) {
+                throw new ApiException(400, "退款记录状态不对");
+            }
+        } else if (paymentNo == null) {
+            paymentNo = nextNo("RF");
+            jdbc.update("""
+                    INSERT INTO payment_record
+                    (payment_no, member_id, order_id, trade_type, pay_channel, amount, status, related_no, paid_at)
+                    VALUES (?, ?, ?, 'REFUND', 'WECHAT', ?, 'SUCCESS', ?, NOW())
+                    """, paymentNo, row.memberId(), row.orderId(), row.amount(), row.no());
+        }
         jdbc.update(
                 "UPDATE after_sale SET status = 'REFUNDED', refund_payment_no = ? WHERE id = ?",
                 paymentNo,
@@ -207,7 +406,178 @@ public class AfterSaleService {
                     VALUES (?, ?, 'REFUNDED', 'REFUND', ?, 'SYSTEM')
                     """, row.orderId(), row.orderStatus(), "售后退款完成");
             marketing.release(row.orderId());
+        } else if ("REFUNDING".equals(row.orderStatus())) {
+            String origin = fromStatus(row.orderId());
+            if (origin != null) {
+                jdbc.update(
+                        "UPDATE sales_order SET order_status = ? WHERE id = ? AND order_status = 'REFUNDING'",
+                        origin,
+                        row.orderId()
+                );
+                jdbc.update("""
+                        INSERT INTO order_status_log
+                        (order_id, from_status, to_status, action, remark, operator_type)
+                        VALUES (?, 'REFUNDING', ?, 'REFUND', '部分退款完成', 'SYSTEM')
+                        """, row.orderId(), origin);
+            }
         }
+    }
+
+    private void noteRestore(CaseRow row) {
+        Integer marked = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM order_status_log
+                WHERE order_id = ? AND to_status = 'REFUNDING' AND remark LIKE '%退回库存%'
+                """, Integer.class, row.orderId());
+        if (marked != null && marked > 0) {
+            return;
+        }
+        jdbc.update("""
+                INSERT INTO order_status_log
+                (order_id, from_status, to_status, action, remark, operator_type)
+                VALUES (?, ?, 'REFUNDING', 'REFUND', '退款处理中，退回库存', 'SYSTEM')
+                """, row.orderId(), row.orderStatus());
+    }
+
+    private String ensurePayment(CaseRow row) {
+        String current = recordedPaymentNo(row.id());
+        if (current != null && ("PENDING".equals(paymentState(current)) || "SUCCESS".equals(paymentState(current)))) {
+            return current;
+        }
+        String created = nextNo("RF");
+        jdbc.update("""
+                INSERT INTO payment_record
+                (payment_no, member_id, order_id, trade_type, pay_channel, amount, status, related_no)
+                VALUES (?, ?, ?, 'REFUND', 'WECHAT', ?, 'PENDING', ?)
+                """, created, row.memberId(), row.orderId(), row.amount(), row.no());
+        jdbc.update("UPDATE after_sale SET refund_payment_no = ? WHERE id = ?", created, row.id());
+        return created;
+    }
+
+    private String paymentNo(long caseId) {
+        String no = recordedPaymentNo(caseId);
+        if (no == null) {
+            throw new ApiException(500, "退款单号还没有生成");
+        }
+        return no;
+    }
+
+    private String recordedPaymentNo(long caseId) {
+        List<String> found = jdbc.query(
+                "SELECT refund_payment_no FROM after_sale WHERE id = ?",
+                (rs, index) -> rs.getString("refund_payment_no"),
+                caseId
+        );
+        if (found.isEmpty() || found.get(0) == null || found.get(0).isBlank()) {
+            return null;
+        }
+        return found.get(0);
+    }
+
+    private String paymentState(String paymentNo) {
+        List<String> found = jdbc.query(
+                "SELECT status FROM payment_record WHERE payment_no = ?",
+                (rs, index) -> rs.getString("status"),
+                paymentNo
+        );
+        return found.isEmpty() ? "" : found.get(0);
+    }
+
+    private boolean shouldRestore(CaseRow row) {
+        List<String> remarks = jdbc.query("""
+                SELECT remark FROM order_status_log
+                WHERE order_id = ? AND to_status = 'REFUNDING' AND action = 'REFUND'
+                ORDER BY id DESC LIMIT 1
+                """, (rs, index) -> rs.getString("remark"), row.orderId());
+        if (!remarks.isEmpty() && remarks.get(0) != null) {
+            return remarks.get(0).contains("退回库存");
+        }
+        return !PICKED.contains(row.orderStatus());
+    }
+
+    private void fail(CaseRow row) {
+        if (row == null || "REFUNDED".equals(row.status())) {
+            return;
+        }
+        String paymentNo = recordedPaymentNo(row.id());
+        if (paymentNo != null) {
+            jdbc.update(
+                    "UPDATE payment_record SET status = 'FAILED' WHERE payment_no = ? AND status = 'PENDING'",
+                    paymentNo
+            );
+        }
+        String origin = fromStatus(row.orderId());
+        if (origin != null && "REFUNDING".equals(row.orderStatus())) {
+            jdbc.update(
+                    "UPDATE sales_order SET order_status = ? WHERE id = ? AND order_status = 'REFUNDING'",
+                    origin,
+                    row.orderId()
+            );
+            jdbc.update("""
+                    INSERT INTO order_status_log
+                    (order_id, from_status, to_status, action, remark, operator_type)
+                    VALUES (?, 'REFUNDING', ?, 'REFUND_FAIL', '微信退款未成功', 'SYSTEM')
+                    """, row.orderId(), origin);
+        }
+        String back = "RETURN_REFUND".equals(row.type()) && row.trackingNo() != null && !row.trackingNo().isBlank()
+                ? "WAIT_RETURN"
+                : "PENDING_MERCHANT";
+        jdbc.update(
+                "UPDATE after_sale SET status = ?, refund_payment_no = NULL WHERE id = ? AND status = 'REFUNDING'",
+                back,
+                row.id()
+        );
+    }
+
+    private String fromStatus(long orderId) {
+        List<String> found = jdbc.query("""
+                SELECT from_status FROM order_status_log
+                WHERE order_id = ? AND to_status = 'REFUNDING' AND action = 'REFUND'
+                ORDER BY id DESC LIMIT 1
+                """, (rs, index) -> rs.getString("from_status"), orderId);
+        return found.isEmpty() ? null : found.get(0);
+    }
+
+    private CaseRow lockByPayment(String paymentNo) {
+        List<CaseRow> found = jdbc.query("""
+                SELECT a.id, a.after_sale_no, a.order_id, a.member_id, a.after_sale_type, a.status, a.refund_amount,
+                       a.return_tracking_no, o.order_no, o.order_status, o.payable_amount, o.point_discount_amount
+                FROM after_sale a
+                JOIN sales_order o ON o.id = a.order_id
+                WHERE a.refund_payment_no = ?
+                FOR UPDATE
+                """, (rs, row) -> new CaseRow(
+                rs.getLong("id"),
+                rs.getString("after_sale_no"),
+                rs.getLong("order_id"),
+                rs.getLong("member_id"),
+                rs.getString("after_sale_type"),
+                rs.getString("status"),
+                rs.getBigDecimal("refund_amount"),
+                rs.getString("return_tracking_no"),
+                rs.getString("order_no"),
+                rs.getString("order_status"),
+                rs.getBigDecimal("payable_amount"),
+                rs.getBigDecimal("point_discount_amount")
+        ), paymentNo);
+        return found.isEmpty() ? null : found.get(0);
+    }
+
+    private OrderRow lockShopOrder(long shopId, long orderId) {
+        List<OrderRow> found = jdbc.query("""
+                SELECT id, shop_id, order_no, order_status, goods_amount, payable_amount, point_discount_amount, member_id
+                FROM sales_order WHERE id = ? AND shop_id = ? FOR UPDATE
+                """, (rs, row) -> orderRow(rs), orderId, shopId);
+        if (found.isEmpty()) {
+            throw new ApiException(404, "订单不存在");
+        }
+        return found.get(0);
+    }
+
+    private static int fen(BigDecimal yuan) {
+        if (yuan == null) {
+            return 0;
+        }
+        return yuan.setScale(2, RoundingMode.HALF_UP).movePointRight(2).intValueExact();
     }
 
     private void restore(RefundLine line, String orderNo) {
@@ -623,6 +993,7 @@ public class AfterSaleService {
             case "REJECTED" -> "商家已拒绝";
             case "ARBITRATING" -> "平台仲裁中";
             case "WAIT_RETURN" -> "待寄回";
+            case "REFUNDING" -> "退款中";
             case "REFUNDED" -> "已退款";
             case "CLOSED" -> "已关闭";
             default -> status;
@@ -724,6 +1095,7 @@ public class AfterSaleService {
                 case "WAIT_RECEIVE" -> "待收货";
                 case "COMPLETED" -> "已完成";
                 case "CANCELLED" -> "已关闭";
+                case "REFUNDING" -> "退款中";
                 case "REFUNDED" -> "已退款";
                 default -> status;
             };

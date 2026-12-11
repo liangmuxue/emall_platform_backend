@@ -57,6 +57,11 @@ public class AfterSaleController {
         return ApiResponse.ok(afterSale.receiveReturn(account(request), id));
     }
 
+    @PostMapping("/api/merchant/after-sales/{id}/refresh")
+    public ApiResponse<Map<String, Object>> refresh(HttpServletRequest request, @PathVariable long id) {
+        return ApiResponse.ok(afterSale.refresh(account(request), id));
+    }
+
     @GetMapping("/api/platform/after-sales")
     public ApiResponse<List<Map<String, Object>>> platformList() {
         return ApiResponse.ok(afterSale.platformList());

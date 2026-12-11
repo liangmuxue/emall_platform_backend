@@ -29,6 +29,7 @@ public class MiniTradeController {
     private final MiniCatalogService catalog;
     private final MiniPointsService points;
     private final MarketingService marketing;
+    private final OrderPaymentService payments;
     private final JdbcTemplate jdbc;
 
     public MiniTradeController(
@@ -36,12 +37,14 @@ public class MiniTradeController {
             MiniCatalogService catalog,
             MiniPointsService points,
             MarketingService marketing,
+            OrderPaymentService payments,
             JdbcTemplate jdbc
     ) {
         this.cart = cart;
         this.catalog = catalog;
         this.points = points;
         this.marketing = marketing;
+        this.payments = payments;
         this.jdbc = jdbc;
     }
 
@@ -329,55 +332,13 @@ public class MiniTradeController {
     }
 
     @PostMapping("/api/c/orders/{id}/pay")
-    @Transactional
     public ApiResponse<Map<String, Object>> pay(@PathVariable long id) {
-        long memberId = MemberContext.id();
-        List<Map<String, Object>> found = jdbc.query("""
-                SELECT order_no, payable_amount, order_status FROM sales_order
-                WHERE id = ? AND member_id = ? FOR UPDATE
-                """, (rs, row) -> Map.of(
-                "orderNo", rs.getString("order_no"),
-                "amount", rs.getBigDecimal("payable_amount"),
-                "status", rs.getString("order_status")
-        ), id, memberId);
-        if (found.isEmpty()) {
-            throw new ApiException(404, "订单不存在");
-        }
-        if (!"PENDING_PAY".equals(found.get(0).get("status"))) {
-            throw new ApiException(400, "这笔订单不用再支付");
-        }
-        List<Map<String, Object>> lines = jdbc.query(
-                "SELECT sku_id, quantity FROM sales_order_item WHERE order_id = ?",
-                (rs, row) -> Map.of("skuId", rs.getLong("sku_id"), "quantity", rs.getInt("quantity")),
-                id
-        );
-        for (Map<String, Object> line : lines) {
-            int updated = jdbc.update(
-                    "UPDATE inventory_stock SET available_qty = available_qty - ? WHERE sku_id = ? AND available_qty >= ?",
-                    line.get("quantity"),
-                    line.get("skuId"),
-                    line.get("quantity")
-            );
-            if (updated == 0) {
-                throw new ApiException(400, "库存不足");
-            }
-        }
-        jdbc.update("""
-                UPDATE sales_order
-                SET order_status = 'WAIT_SHIP', payment_status = 'PAID', paid_amount = payable_amount, paid_at = NOW()
-                WHERE id = ?
-                """, id);
-        jdbc.update("""
-                INSERT INTO payment_record
-                (payment_no, member_id, order_id, trade_type, pay_channel, amount, status, paid_at)
-                VALUES (?, ?, ?, 'ORDER_PAY', 'WECHAT', ?, 'SUCCESS', NOW())
-                """, "PAY" + System.currentTimeMillis(), memberId, id, found.get(0).get("amount"));
-        jdbc.update("""
-                INSERT INTO order_status_log
-                (order_id, from_status, to_status, action, remark, operator_type, member_operator_id)
-                VALUES (?, 'PENDING_PAY', 'WAIT_SHIP', 'PAY', '微信支付成功', 'MEMBER', ?)
-                """, id, memberId);
-        return ApiResponse.ok(Map.of("id", id, "status", "WAIT_SHIP", "statusName", "待发货"));
+        return ApiResponse.ok(payments.prepay(MemberContext.id(), id));
+    }
+
+    @PostMapping("/api/c/orders/{id}/pay/confirm")
+    public ApiResponse<Map<String, Object>> confirmPay(@PathVariable long id) {
+        return ApiResponse.ok(payments.confirm(MemberContext.id(), id));
     }
 
     @PostMapping("/api/c/orders/{id}/receive")

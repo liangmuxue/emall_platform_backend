@@ -291,7 +291,7 @@ public class MiniCatalogService {
 
     private List<Map<String, Object>> reviews(long spuId) {
         List<Map<String, Object>> rows = jdbc.query("""
-                SELECT r.id, r.review_content, r.product_score, r.delivery_score, r.speed_score, r.anonymous, r.created_at, m.nickname
+                SELECT r.id, r.review_content, r.reply_content, r.product_score, r.delivery_score, r.speed_score, r.anonymous, r.created_at, m.nickname
                 FROM product_review r
                 JOIN member_account m ON m.id = r.member_id
                 WHERE r.status = 'VISIBLE'
@@ -303,6 +303,7 @@ public class MiniCatalogService {
             review.put("id", rs.getLong("id"));
             review.put("user", rs.getInt("anonymous") == 1 ? "匿名用户" : rs.getString("nickname"));
             review.put("text", blank(rs.getString("review_content")));
+            review.put("reply", blank(rs.getString("reply_content")));
             review.put("productScore", scoreValue(rs, "product_score"));
             review.put("deliveryScore", scoreValue(rs, "delivery_score"));
             review.put("speedScore", scoreValue(rs, "speed_score"));

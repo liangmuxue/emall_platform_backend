@@ -245,8 +245,8 @@ public class CatalogService {
     }
 
     public List<Map<String, Object>> merchantReviews(long shopId) {
-        return jdbc.query("""
-                SELECT r.id, r.review_content, r.product_score, r.delivery_score, r.speed_score, r.status, r.created_at, o.order_no, m.nickname,
+        List<Map<String, Object>> rows = jdbc.query("""
+                SELECT r.id, r.review_content, r.reply_content, r.product_score, r.delivery_score, r.speed_score, r.status, r.created_at, o.order_no, m.nickname,
                        (SELECT product_name_snapshot FROM sales_order_item WHERE order_id = r.order_id ORDER BY id LIMIT 1) product_name
                 FROM product_review r
                 JOIN sales_order o ON o.id = r.order_id
@@ -256,33 +256,33 @@ public class CatalogService {
                 """, (rs, row) -> {
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("id", rs.getLong("id"));
-            item.put("content", rs.getString("review_content"));
+            item.put("content", rs.getString("review_content") == null ? "" : rs.getString("review_content"));
+            item.put("reply", rs.getString("reply_content") == null ? "" : rs.getString("reply_content"));
             item.put("scores", scoreLine(rs.getObject("product_score"), rs.getObject("delivery_score"), rs.getObject("speed_score")));
             item.put("status", rs.getString("status"));
             item.put("statusName", reviewStatusName(rs.getString("status")));
             item.put("orderNo", rs.getString("order_no"));
             item.put("memberName", rs.getString("nickname"));
             item.put("productName", rs.getString("product_name"));
+            item.put("images", new ArrayList<String>());
             item.put("createdAt", String.valueOf(rs.getTimestamp("created_at")).substring(0, 16));
             return item;
         }, shopId);
+        attachReviewImages(rows);
+        return rows;
     }
 
     @Transactional
-    public void approveReview(long shopId, long id) {
-        int updated = jdbc.update("""
-                UPDATE product_review r
-                JOIN sales_order o ON o.id = r.order_id
-                SET r.status = 'VISIBLE'
-                WHERE r.id = ? AND o.shop_id = ? AND r.status = 'PENDING'
-                """, id, shopId);
-        if (updated == 0) {
+    public void approveReview(long shopId, long id, String reply) {
+        if (!pendingReview(shopId, id)) {
             throw new ApiException(400, "这条评价不用再通过");
         }
+        saveReply(id, reply);
+        jdbc.update("UPDATE product_review SET status = 'VISIBLE' WHERE id = ? AND status = 'PENDING'", id);
     }
 
     @Transactional
-    public void rejectReview(long shopId, long id) {
+    public void rejectReview(long shopId, long id, String reply) {
         List<Map<String, Object>> found = jdbc.query("""
                 SELECT r.member_id, r.status, o.order_no
                 FROM product_review r
@@ -301,6 +301,7 @@ public class CatalogService {
         if (!"PENDING".equals(found.get(0).get("status"))) {
             throw new ApiException(400, "这条评价不用再驳回");
         }
+        saveReply(id, reply);
         jdbc.update("UPDATE product_review SET status = 'REJECTED' WHERE id = ?", id);
         long memberId = ((Number) found.get(0).get("memberId")).longValue();
         String orderNo = String.valueOf(found.get(0).get("orderNo"));
@@ -327,6 +328,59 @@ public class CatalogService {
                 (ledger_no, member_id, change_type, change_points, point_bucket, points_after, related_no, remark)
                 VALUES (?, ?, 'REVIEW', ?, 'BEHAVIOR', ?, ?, '商家驳回评价并扣回积分')
                 """, "PT" + System.currentTimeMillis(), memberId, -take, balance - take, orderNo);
+    }
+
+    private boolean pendingReview(long shopId, long id) {
+        Integer count = jdbc.queryForObject("""
+                SELECT COUNT(*)
+                FROM product_review r
+                JOIN sales_order o ON o.id = r.order_id
+                WHERE r.id = ? AND o.shop_id = ? AND r.status = 'PENDING'
+                """, Integer.class, id, shopId);
+        return count != null && count > 0;
+    }
+
+    private void saveReply(long id, String reply) {
+        if (reply == null || reply.isBlank()) {
+            return;
+        }
+        String text = reply.trim();
+        if (text.length() > 500) {
+            throw new ApiException(400, "回复不能超过 500 字");
+        }
+        jdbc.update("UPDATE product_review SET reply_content = ? WHERE id = ?", text, id);
+    }
+
+    private void attachReviewImages(List<Map<String, Object>> rows) {
+        if (rows.isEmpty()) {
+            return;
+        }
+        StringBuilder marks = new StringBuilder();
+        List<Object> ids = new ArrayList<>();
+        for (Map<String, Object> row : rows) {
+            if (!marks.isEmpty()) {
+                marks.append(',');
+            }
+            marks.append('?');
+            ids.add(row.get("id"));
+        }
+        Map<Long, List<String>> images = new LinkedHashMap<>();
+        jdbc.query(
+                "SELECT biz_id, file_url FROM file_asset WHERE biz_type = 'REVIEW' AND biz_id IN (" + marks + ") ORDER BY sort_no, id",
+                rs -> {
+                    String url = rs.getString("file_url");
+                    if (url != null && !url.isBlank()) {
+                        images.computeIfAbsent(rs.getLong("biz_id"), key -> new ArrayList<>()).add(url);
+                    }
+                },
+                ids.toArray()
+        );
+        for (Map<String, Object> row : rows) {
+            List<String> found = images.get(row.get("id"));
+            if (found != null) {
+                row.put("images", found);
+            }
+        }
     }
 
     private static String reviewStatusName(String status) {

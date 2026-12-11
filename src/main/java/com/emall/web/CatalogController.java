@@ -80,14 +80,22 @@ public class CatalogController {
     }
 
     @PostMapping("/api/merchant/reviews/{id}/approve")
-    public ApiResponse<Void> approveReview(HttpServletRequest request, @PathVariable long id) {
-        catalog.approveReview(catalog.merchantShopId(session(request).accountId()), id);
+    public ApiResponse<Void> approveReview(
+            HttpServletRequest request,
+            @PathVariable long id,
+            @RequestBody(required = false) ReviewReply body
+    ) {
+        catalog.approveReview(catalog.merchantShopId(session(request).accountId()), id, body == null ? null : body.reply());
         return ApiResponse.ok(null);
     }
 
     @PostMapping("/api/merchant/reviews/{id}/reject")
-    public ApiResponse<Void> rejectReview(HttpServletRequest request, @PathVariable long id) {
-        catalog.rejectReview(catalog.merchantShopId(session(request).accountId()), id);
+    public ApiResponse<Void> rejectReview(
+            HttpServletRequest request,
+            @PathVariable long id,
+            @RequestBody(required = false) ReviewReply body
+    ) {
+        catalog.rejectReview(catalog.merchantShopId(session(request).accountId()), id, body == null ? null : body.reply());
         return ApiResponse.ok(null);
     }
 
@@ -131,5 +139,8 @@ public class CatalogController {
     }
 
     public record AuditBody(String result, String remark) {
+    }
+
+    public record ReviewReply(String reply) {
     }
 }

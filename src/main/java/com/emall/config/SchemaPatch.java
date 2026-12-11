@@ -67,6 +67,16 @@ public class SchemaPatch implements ApplicationRunner {
                 "anonymous",
                 "ALTER TABLE product_review ADD COLUMN anonymous TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 表示匿名，商品页不显示昵称' AFTER speed_score"
         );
+        addColumn(
+                "product_review",
+                "reply_content",
+                "ALTER TABLE product_review ADD COLUMN reply_content VARCHAR(500) NULL COMMENT '商家回复' AFTER anonymous"
+        );
+        addColumn(
+                "product_review",
+                "reply_content",
+                "ALTER TABLE product_review ADD COLUMN reply_content VARCHAR(500) NULL COMMENT '商家回复' AFTER anonymous"
+        );
         if (columnRequired("product_sku", "unit_name")) {
             jdbc.update(
                     "ALTER TABLE product_sku MODIFY unit_name VARCHAR(20) NULL COMMENT '可售规格的单位，分组规格为空'"

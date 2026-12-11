@@ -213,6 +213,72 @@ public class MiniPointsService {
         return tasks(memberId);
     }
 
+    public List<Map<String, Object>> myReviews(long memberId) {
+        List<Map<String, Object>> rows = jdbc.query("""
+                SELECT r.id, r.order_id, r.review_content, r.status, r.created_at,
+                       (SELECT product_name_snapshot FROM sales_order_item WHERE order_id = r.order_id ORDER BY id LIMIT 1) product_name,
+                       (SELECT image_url_snapshot FROM sales_order_item WHERE order_id = r.order_id ORDER BY id LIMIT 1) image_url
+                FROM product_review r
+                WHERE r.member_id = ?
+                ORDER BY r.id DESC
+                """, (rs, row) -> {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", rs.getLong("id"));
+            item.put("orderId", rs.getLong("order_id"));
+            item.put("productName", rs.getString("product_name"));
+            item.put("imageUrl", rs.getString("image_url") == null ? "" : rs.getString("image_url"));
+            item.put("content", rs.getString("review_content") == null ? "" : rs.getString("review_content"));
+            item.put("status", rs.getString("status"));
+            item.put("statusName", reviewStatusName(rs.getString("status")));
+            item.put("images", new ArrayList<String>());
+            item.put("createdAt", String.valueOf(rs.getTimestamp("created_at")).substring(0, 16));
+            return item;
+        }, memberId);
+        if (rows.isEmpty()) {
+            return rows;
+        }
+        StringBuilder marks = new StringBuilder();
+        List<Object> ids = new ArrayList<>();
+        for (Map<String, Object> row : rows) {
+            if (!marks.isEmpty()) {
+                marks.append(',');
+            }
+            marks.append('?');
+            ids.add(row.get("id"));
+        }
+        Map<Long, List<String>> images = new LinkedHashMap<>();
+        jdbc.query(
+                "SELECT biz_id, file_url FROM file_asset WHERE biz_type = 'REVIEW' AND biz_id IN (" + marks + ") ORDER BY sort_no, id",
+                rs -> {
+                    String url = rs.getString("file_url");
+                    if (url != null && !url.isBlank()) {
+                        images.computeIfAbsent(rs.getLong("biz_id"), key -> new ArrayList<>()).add(url);
+                    }
+                },
+                ids.toArray()
+        );
+        for (Map<String, Object> row : rows) {
+            List<String> found = images.get(row.get("id"));
+            if (found != null) {
+                row.put("images", found);
+            }
+        }
+        return rows;
+    }
+
+    private static String reviewStatusName(String status) {
+        if ("PENDING".equals(status)) {
+            return "审核中";
+        }
+        if ("REJECTED".equals(status)) {
+            return "未通过";
+        }
+        if ("HIDDEN".equals(status)) {
+            return "已屏蔽";
+        }
+        return "已通过";
+    }
+
     public Map<String, Object> reviewTarget(long memberId, long orderId) {
         List<Map<String, Object>> rows = jdbc.query("""
                 SELECT i.product_name_snapshot, i.image_url_snapshot
@@ -272,7 +338,7 @@ public class MiniPointsService {
             var statement = connection.prepareStatement("""
                     INSERT INTO product_review
                     (order_id, member_id, review_content, product_score, delivery_score, speed_score, anonymous, status)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, 'VISIBLE')
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING')
                     """, new String[]{"id"});
             statement.setLong(1, orderId);
             statement.setLong(2, memberId);

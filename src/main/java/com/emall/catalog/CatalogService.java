@@ -259,13 +259,26 @@ public class CatalogService {
             item.put("content", rs.getString("review_content"));
             item.put("scores", scoreLine(rs.getObject("product_score"), rs.getObject("delivery_score"), rs.getObject("speed_score")));
             item.put("status", rs.getString("status"));
-            item.put("statusName", "HIDDEN".equals(rs.getString("status")) ? "已屏蔽" : "展示中");
+            item.put("statusName", reviewStatusName(rs.getString("status")));
             item.put("orderNo", rs.getString("order_no"));
             item.put("memberName", rs.getString("nickname"));
             item.put("productName", rs.getString("product_name"));
             item.put("createdAt", String.valueOf(rs.getTimestamp("created_at")).substring(0, 16));
             return item;
         }, shopId);
+    }
+
+    private static String reviewStatusName(String status) {
+        if ("PENDING".equals(status)) {
+            return "审核中";
+        }
+        if ("REJECTED".equals(status)) {
+            return "未通过";
+        }
+        if ("HIDDEN".equals(status)) {
+            return "已屏蔽";
+        }
+        return "已通过";
     }
 
     private static String scoreLine(Object product, Object delivery, Object speed) {

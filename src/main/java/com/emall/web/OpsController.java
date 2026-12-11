@@ -76,13 +76,32 @@ public class OpsController {
             item.put("content", rs.getString("review_content"));
             item.put("scores", scoreLine(rs.getObject("product_score"), rs.getObject("delivery_score"), rs.getObject("speed_score")));
             item.put("status", rs.getString("status"));
-            item.put("statusName", "HIDDEN".equals(rs.getString("status")) ? "已屏蔽" : "展示中");
+            item.put("statusName", reviewStatusName(rs.getString("status")));
             item.put("orderNo", rs.getString("order_no"));
             item.put("memberName", rs.getString("nickname"));
             item.put("productName", rs.getString("product_name"));
             item.put("createdAt", String.valueOf(rs.getTimestamp("created_at")).substring(0, 16));
             return item;
         }));
+    }
+
+    @PostMapping("/api/platform/reviews/{id}/approve")
+    @Transactional
+    public ApiResponse<Void> approveReview(@PathVariable long id) {
+        int updated = jdbc.update("UPDATE product_review SET status = 'VISIBLE' WHERE id = ? AND status = 'PENDING'", id);
+        if (updated == 0) {
+            throw new ApiException(400, "这条评价不用再通过");
+        }
+        return ApiResponse.ok(null);
+    }
+
+    @PostMapping("/api/platform/reviews/{id}/reject")
+    @Transactional
+    public ApiResponse<Void> rejectReview(@PathVariable long id) {
+        if (!takeDown(id, "REJECTED", "平台驳回评价并扣回积分")) {
+            throw new ApiException(400, "这条评价不用再驳回");
+        }
+        return ApiResponse.ok(null);
     }
 
     @PostMapping("/api/platform/reviews/{id}/hide")
@@ -102,33 +121,63 @@ public class OpsController {
         if (found.isEmpty()) {
             throw new ApiException(404, "评价不存在");
         }
-        if (!"HIDDEN".equals(found.get(0).get("status"))) {
-            jdbc.update("UPDATE product_review SET status = 'HIDDEN' WHERE id = ?", id);
-            long memberId = ((Number) found.get(0).get("memberId")).longValue();
-            String orderNo = String.valueOf(found.get(0).get("orderNo"));
-            Integer gained = jdbc.queryForObject("""
-                    SELECT COALESCE(SUM(change_points), 0) FROM point_ledger
-                    WHERE member_id = ? AND change_type = 'REVIEW' AND related_no = ?
-                    """, Integer.class, memberId, orderNo);
-            int points = gained == null ? 0 : gained;
-            if (points > 0) {
-                Integer last = jdbc.queryForObject(
-                        "SELECT points_after FROM point_ledger WHERE member_id = ? ORDER BY id DESC LIMIT 1",
-                        Integer.class,
-                        memberId
-                );
-                int balance = last == null ? 0 : last;
-                int take = Math.min(points, Math.max(balance, 0));
-                if (take > 0) {
-                    jdbc.update("""
-                            INSERT INTO point_ledger
-                            (ledger_no, member_id, change_type, change_points, point_bucket, points_after, related_no, remark)
-                            VALUES (?, ?, 'REVIEW', ?, 'BEHAVIOR', ?, ?, '平台屏蔽评价并扣回积分')
-                            """, "PT" + System.currentTimeMillis(), memberId, -take, balance - take, orderNo);
-                }
+        takeDown(id, "HIDDEN", "平台屏蔽评价并扣回积分");
+        return ApiResponse.ok(null);
+    }
+
+    private boolean takeDown(long id, String status, String remark) {
+        List<Map<String, Object>> found = jdbc.query("""
+                SELECT r.member_id, r.status, o.order_no
+                FROM product_review r JOIN sales_order o ON o.id = r.order_id
+                WHERE r.id = ?
+                """, (rs, row) -> {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("memberId", rs.getLong("member_id"));
+            item.put("status", rs.getString("status"));
+            item.put("orderNo", rs.getString("order_no"));
+            return item;
+        }, id);
+        if (found.isEmpty() || status.equals(found.get(0).get("status")) || "HIDDEN".equals(found.get(0).get("status")) || "REJECTED".equals(found.get(0).get("status"))) {
+            return false;
+        }
+        jdbc.update("UPDATE product_review SET status = ? WHERE id = ?", status, id);
+        long memberId = ((Number) found.get(0).get("memberId")).longValue();
+        String orderNo = String.valueOf(found.get(0).get("orderNo"));
+        Integer gained = jdbc.queryForObject("""
+                SELECT COALESCE(SUM(change_points), 0) FROM point_ledger
+                WHERE member_id = ? AND change_type = 'REVIEW' AND related_no = ?
+                """, Integer.class, memberId, orderNo);
+        int points = gained == null ? 0 : gained;
+        if (points > 0) {
+            Integer last = jdbc.queryForObject(
+                    "SELECT points_after FROM point_ledger WHERE member_id = ? ORDER BY id DESC LIMIT 1",
+                    Integer.class,
+                    memberId
+            );
+            int balance = last == null ? 0 : last;
+            int take = Math.min(points, Math.max(balance, 0));
+            if (take > 0) {
+                jdbc.update("""
+                        INSERT INTO point_ledger
+                        (ledger_no, member_id, change_type, change_points, point_bucket, points_after, related_no, remark)
+                        VALUES (?, ?, 'REVIEW', ?, 'BEHAVIOR', ?, ?, ?)
+                        """, "PT" + System.currentTimeMillis(), memberId, -take, balance - take, orderNo, remark);
             }
         }
-        return ApiResponse.ok(null);
+        return true;
+    }
+
+    private static String reviewStatusName(String status) {
+        if ("PENDING".equals(status)) {
+            return "审核中";
+        }
+        if ("REJECTED".equals(status)) {
+            return "未通过";
+        }
+        if ("HIDDEN".equals(status)) {
+            return "已屏蔽";
+        }
+        return "已通过";
     }
 
     @GetMapping("/api/platform/tickets")

@@ -64,6 +64,11 @@ public class MiniPointsController {
         return ApiResponse.ok(points.join(MemberContext.id(), body.id(), body.answer()));
     }
 
+    @GetMapping("/api/c/points/reviews")
+    public ApiResponse<java.util.List<Map<String, Object>>> myReviews() {
+        return ApiResponse.ok(points.myReviews(MemberContext.id()));
+    }
+
     @PostMapping("/api/c/points/reviews")
     public ApiResponse<Map<String, Object>> review(@RequestBody ReviewBody body) {
         if (body == null || body.orderId() == null) {

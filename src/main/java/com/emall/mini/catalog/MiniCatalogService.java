@@ -291,7 +291,19 @@ public class MiniCatalogService {
 
     private List<Map<String, Object>> reviews(long spuId) {
         List<Map<String, Object>> rows = jdbc.query("""
-                SELECT r.id, r.review_content, r.reply_content, r.product_score, r.delivery_score, r.speed_score, r.anonymous, r.created_at, m.nickname
+                SELECT r.id, r.review_content, r.product_score, r.delivery_score, r.speed_score, r.anonymous, r.created_at,
+                       (SELECT p.content FROM review_reply p WHERE p.review_id = r.id AND p.author_type = 'MERCHANT' AND p.status = 'VISIBLE' ORDER BY p.id DESC LIMIT 1) reply_text,
+                       m.nickname, m.avatar_url,
+                       (SELECT i.spec_snapshot_json FROM sales_order_item i
+                         WHERE i.order_id = r.order_id AND i.spu_id = ? ORDER BY i.id LIMIT 1) AS spec_json,
+                       (SELECT CASE
+                                 WHEN p.sku_name IS NULL OR p.sku_name = '' OR p.sku_name = k.sku_name THEN k.sku_name
+                                 ELSE CONCAT(p.sku_name, ' ', k.sku_name)
+                               END
+                          FROM sales_order_item i
+                          JOIN product_sku k ON k.id = i.sku_id
+                          LEFT JOIN product_sku p ON p.id = k.parent_sku_id
+                         WHERE i.order_id = r.order_id AND i.spu_id = ? ORDER BY i.id LIMIT 1) AS sku_label
                 FROM product_review r
                 JOIN member_account m ON m.id = r.member_id
                 WHERE r.status = 'VISIBLE'
@@ -300,17 +312,25 @@ public class MiniCatalogService {
                 LIMIT 20
                 """, (rs, row) -> {
             Map<String, Object> review = new LinkedHashMap<>();
+            boolean anonymous = rs.getInt("anonymous") == 1;
             review.put("id", rs.getLong("id"));
-            review.put("user", rs.getInt("anonymous") == 1 ? "匿名用户" : rs.getString("nickname"));
+            review.put("user", anonymous ? "匿名用户" : blank(rs.getString("nickname")));
+            review.put("avatar", anonymous ? "" : blank(rs.getString("avatar_url")));
+            String bought = specLabel(rs.getString("spec_json"));
+            if (bought.isBlank()) {
+                bought = blank(rs.getString("sku_label"));
+            }
+            review.put("bought", bought);
             review.put("text", blank(rs.getString("review_content")));
-            review.put("reply", blank(rs.getString("reply_content")));
+            review.put("reply", blank(rs.getString("reply_text")));
+            review.put("talks", new ArrayList<Map<String, Object>>());
             review.put("productScore", scoreValue(rs, "product_score"));
             review.put("deliveryScore", scoreValue(rs, "delivery_score"));
             review.put("speedScore", scoreValue(rs, "speed_score"));
             review.put("images", new ArrayList<String>());
             review.put("date", String.valueOf(rs.getTimestamp("created_at")).substring(0, 10));
             return review;
-        }, spuId);
+        }, spuId, spuId, spuId);
         if (rows.isEmpty()) {
             return rows;
         }
@@ -337,7 +357,98 @@ public class MiniCatalogService {
                 row.put("images", found);
             }
         }
+        attachTalks(rows, ids);
         return rows;
+    }
+
+    private void attachTalks(List<Map<String, Object>> rows, List<Object> ids) {
+        if (ids.isEmpty()) {
+            return;
+        }
+        String marks = String.join(",", ids.stream().map(id -> "?").toList());
+        Map<Long, List<Map<String, Object>>> talks = new LinkedHashMap<>();
+        jdbc.query("""
+                SELECT p.id, p.review_id, p.author_type, p.member_id, p.content, p.created_at,
+                       r.member_id buyer_id, r.anonymous, m.nickname, s.shop_name
+                FROM review_reply p
+                JOIN product_review r ON r.id = p.review_id
+                JOIN sales_order o ON o.id = r.order_id
+                JOIN shop s ON s.id = o.shop_id
+                LEFT JOIN member_account m ON m.id = p.member_id
+                WHERE p.status = 'VISIBLE' AND p.review_id IN (""" + marks + """
+                )
+                ORDER BY p.id
+                """, rs -> {
+            long reviewId = rs.getLong("review_id");
+            String authorType = rs.getString("author_type");
+            long memberId = rs.getLong("member_id");
+            boolean memberNull = rs.wasNull();
+            long buyerId = rs.getLong("buyer_id");
+            boolean anonymous = rs.getInt("anonymous") == 1;
+            String role;
+            String roleKey;
+            String name;
+            if ("MERCHANT".equals(authorType)) {
+                role = "商家";
+                roleKey = "merchant";
+                name = blank(rs.getString("shop_name"));
+                if (name.isBlank()) {
+                    name = "商家";
+                }
+            } else if (!memberNull && memberId == buyerId) {
+                role = "购买用户";
+                roleKey = "buyer";
+                name = anonymous ? "匿名用户" : blank(rs.getString("nickname"));
+            } else {
+                role = "其他用户";
+                roleKey = "other";
+                name = blank(rs.getString("nickname"));
+            }
+            Map<String, Object> talk = new LinkedHashMap<>();
+            talk.put("id", rs.getLong("id"));
+            talk.put("role", role);
+            talk.put("roleKey", roleKey);
+            talk.put("name", name.isBlank() ? "会员" : name);
+            talk.put("content", blank(rs.getString("content")));
+            String created = String.valueOf(rs.getTimestamp("created_at"));
+            talk.put("time", created.length() >= 16 ? created.substring(5, 16) : created);
+            talks.computeIfAbsent(reviewId, key -> new ArrayList<>()).add(talk);
+        }, ids.toArray());
+        for (Map<String, Object> row : rows) {
+            List<Map<String, Object>> found = talks.get(((Number) row.get("id")).longValue());
+            if (found != null) {
+                row.put("talks", found);
+            }
+        }
+    }
+
+    private static String specLabel(String json) {
+        if (json == null || json.isBlank()) {
+            return "";
+        }
+        String key = "\"name\"";
+        int name = json.indexOf(key);
+        if (name < 0) {
+            return "";
+        }
+        int colon = json.indexOf(':', name + key.length());
+        int quote = colon < 0 ? -1 : json.indexOf('"', colon + 1);
+        if (quote < 0) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder();
+        for (int i = quote + 1; i < json.length(); i++) {
+            char c = json.charAt(i);
+            if (c == '\\' && i + 1 < json.length()) {
+                out.append(json.charAt(++i));
+                continue;
+            }
+            if (c == '"') {
+                break;
+            }
+            out.append(c);
+        }
+        return out.toString().trim();
     }
 
     private static Integer scoreValue(java.sql.ResultSet rs, String column) throws java.sql.SQLException {

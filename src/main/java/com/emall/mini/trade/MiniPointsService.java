@@ -215,7 +215,8 @@ public class MiniPointsService {
 
     public List<Map<String, Object>> myReviews(long memberId) {
         List<Map<String, Object>> rows = jdbc.query("""
-                SELECT r.id, r.order_id, r.review_content, r.reply_content, r.status, r.created_at,
+                SELECT r.id, r.order_id, r.review_content, r.status, r.created_at,
+                       (SELECT p.content FROM review_reply p WHERE p.review_id = r.id AND p.author_type = 'MERCHANT' AND p.status = 'VISIBLE' ORDER BY p.id DESC LIMIT 1) reply_text,
                        (SELECT product_name_snapshot FROM sales_order_item WHERE order_id = r.order_id ORDER BY id LIMIT 1) product_name,
                        (SELECT image_url_snapshot FROM sales_order_item WHERE order_id = r.order_id ORDER BY id LIMIT 1) image_url
                 FROM product_review r
@@ -228,7 +229,7 @@ public class MiniPointsService {
             item.put("productName", rs.getString("product_name"));
             item.put("imageUrl", rs.getString("image_url") == null ? "" : rs.getString("image_url"));
             item.put("content", rs.getString("review_content") == null ? "" : rs.getString("review_content"));
-            item.put("reply", rs.getString("reply_content") == null ? "" : rs.getString("reply_content"));
+            item.put("reply", rs.getString("reply_text") == null ? "" : rs.getString("reply_text"));
             item.put("status", rs.getString("status"));
             item.put("statusName", reviewStatusName(rs.getString("status")));
             item.put("images", new ArrayList<String>());

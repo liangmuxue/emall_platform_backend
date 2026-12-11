@@ -67,16 +67,7 @@ public class SchemaPatch implements ApplicationRunner {
                 "anonymous",
                 "ALTER TABLE product_review ADD COLUMN anonymous TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 表示匿名，商品页不显示昵称' AFTER speed_score"
         );
-        addColumn(
-                "product_review",
-                "reply_content",
-                "ALTER TABLE product_review ADD COLUMN reply_content VARCHAR(500) NULL COMMENT '商家回复' AFTER anonymous"
-        );
-        addColumn(
-                "product_review",
-                "reply_content",
-                "ALTER TABLE product_review ADD COLUMN reply_content VARCHAR(500) NULL COMMENT '商家回复' AFTER anonymous"
-        );
+        reviewReplies();
         if (columnRequired("product_sku", "unit_name")) {
             jdbc.update(
                     "ALTER TABLE product_sku MODIFY unit_name VARCHAR(20) NULL COMMENT '可售规格的单位，分组规格为空'"
@@ -110,6 +101,70 @@ public class SchemaPatch implements ApplicationRunner {
             );
             log.info("added index point_ledger.idx_point_bucket_expire");
         }
+    }
+
+    private void reviewReplies() {
+        if (!tableExists("review_reply")) {
+            jdbc.update("""
+                    CREATE TABLE review_reply (
+                      id BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+                      review_id BIGINT UNSIGNED NOT NULL,
+                      parent_id BIGINT UNSIGNED NULL COMMENT '空：直接回这条评价；有值：回某一条回复',
+                      author_type VARCHAR(20) NOT NULL COMMENT 'MERCHANT 商家 / MEMBER 会员',
+                      member_id BIGINT UNSIGNED NULL,
+                      merchant_account_id BIGINT UNSIGNED NULL,
+                      content VARCHAR(500) NOT NULL,
+                      status VARCHAR(20) NOT NULL DEFAULT 'VISIBLE' COMMENT 'VISIBLE 展示 / HIDDEN 屏蔽',
+                      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                      INDEX idx_reply_review (review_id, id),
+                      INDEX idx_reply_parent (parent_id),
+                      CONSTRAINT fk_reply_review FOREIGN KEY (review_id) REFERENCES product_review(id),
+                      CONSTRAINT fk_reply_parent FOREIGN KEY (parent_id) REFERENCES review_reply(id),
+                      CONSTRAINT fk_reply_member FOREIGN KEY (member_id) REFERENCES member_account(id),
+                      CONSTRAINT fk_reply_merchant FOREIGN KEY (merchant_account_id) REFERENCES merchant_account(id),
+                      CONSTRAINT ck_review_reply_author CHECK (
+                        (author_type = 'MERCHANT' AND member_id IS NULL)
+                        OR (author_type = 'MEMBER' AND member_id IS NOT NULL AND merchant_account_id IS NULL)
+                      )
+                    ) ENGINE=InnoDB COMMENT '评价下的多轮回复。商家、购买用户、其他用户都写在这里'
+                    """);
+            log.info("created table review_reply");
+        }
+        if (!columnExists("product_review", "reply_content")) {
+            return;
+        }
+        jdbc.update("""
+                INSERT INTO review_reply (review_id, parent_id, author_type, content, status, created_at)
+                SELECT r.id, NULL, 'MERCHANT', TRIM(r.reply_content), 'VISIBLE', r.created_at
+                FROM product_review r
+                WHERE r.reply_content IS NOT NULL AND TRIM(r.reply_content) <> ''
+                  AND NOT EXISTS (
+                    SELECT 1 FROM review_reply x
+                    WHERE x.review_id = r.id AND x.author_type = 'MERCHANT' AND x.parent_id IS NULL
+                      AND x.content = TRIM(r.reply_content)
+                  )
+                """);
+        jdbc.update("ALTER TABLE product_review DROP COLUMN reply_content");
+        log.info("moved product_review.reply_content into review_reply");
+    }
+
+    private boolean tableExists(String table) {
+        Integer count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?",
+                Integer.class,
+                table
+        );
+        return count != null && count > 0;
+    }
+
+    private boolean columnExists(String table, String column) {
+        Integer count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?",
+                Integer.class,
+                table,
+                column
+        );
+        return count != null && count > 0;
     }
 
     private void addColumn(String table, String column, String sql) {

@@ -85,7 +85,8 @@ public class CatalogController {
             @PathVariable long id,
             @RequestBody(required = false) ReviewReply body
     ) {
-        catalog.approveReview(catalog.merchantShopId(session(request).accountId()), id, body == null ? null : body.reply());
+        long accountId = session(request).accountId();
+        catalog.approveReview(catalog.merchantShopId(accountId), accountId, id, body == null ? null : body.reply());
         return ApiResponse.ok(null);
     }
 
@@ -95,7 +96,8 @@ public class CatalogController {
             @PathVariable long id,
             @RequestBody(required = false) ReviewReply body
     ) {
-        catalog.rejectReview(catalog.merchantShopId(session(request).accountId()), id, body == null ? null : body.reply());
+        long accountId = session(request).accountId();
+        catalog.rejectReview(catalog.merchantShopId(accountId), accountId, id, body == null ? null : body.reply());
         return ApiResponse.ok(null);
     }
 

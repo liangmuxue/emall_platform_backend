@@ -7,6 +7,7 @@ import com.emall.api.ApiResponse;
 import com.emall.auth.Session;
 import com.emall.trade.AfterSaleService;
 import com.emall.trade.AfterSaleService.ReplyRequest;
+import com.emall.trade.AfterSaleService.SettleRequest;
 import com.emall.trade.AfterSaleService.VerdictRequest;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -53,8 +54,13 @@ public class AfterSaleController {
     }
 
     @PostMapping("/api/merchant/after-sales/{id}/receive")
-    public ApiResponse<Map<String, Object>> receive(HttpServletRequest request, @PathVariable long id) {
-        return ApiResponse.ok(afterSale.receiveReturn(account(request), id));
+    public ApiResponse<Map<String, Object>> receive(
+            HttpServletRequest request,
+            @PathVariable long id,
+            @RequestBody(required = false) SettleRequest body
+    ) {
+        boolean restore = body == null || body.restoreStock() == null || Boolean.TRUE.equals(body.restoreStock());
+        return ApiResponse.ok(afterSale.receiveReturn(account(request), id, restore));
     }
 
     @PostMapping("/api/merchant/after-sales/{id}/refresh")

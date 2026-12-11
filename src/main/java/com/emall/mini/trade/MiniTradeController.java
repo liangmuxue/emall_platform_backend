@@ -11,6 +11,7 @@ import com.emall.api.ApiException;
 import com.emall.api.ApiResponse;
 import com.emall.mini.auth.MemberContext;
 import com.emall.mini.catalog.MiniCatalogService;
+import com.emall.trade.AfterSaleService;
 import com.emall.trade.MarketingService;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
@@ -30,6 +31,7 @@ public class MiniTradeController {
     private final MiniPointsService points;
     private final MarketingService marketing;
     private final OrderPaymentService payments;
+    private final AfterSaleService afterSale;
     private final JdbcTemplate jdbc;
 
     public MiniTradeController(
@@ -38,6 +40,7 @@ public class MiniTradeController {
             MiniPointsService points,
             MarketingService marketing,
             OrderPaymentService payments,
+            AfterSaleService afterSale,
             JdbcTemplate jdbc
     ) {
         this.cart = cart;
@@ -45,6 +48,7 @@ public class MiniTradeController {
         this.points = points;
         this.marketing = marketing;
         this.payments = payments;
+        this.afterSale = afterSale;
         this.jdbc = jdbc;
     }
 
@@ -81,6 +85,12 @@ public class MiniTradeController {
                 SELECT o.id, o.order_no, o.order_status, o.payable_amount, o.fulfillment_mode, o.pickup_code, o.created_at,
                        (SELECT product_name_snapshot FROM sales_order_item WHERE order_id = o.id ORDER BY id LIMIT 1) product_name,
                        (SELECT SUM(quantity) FROM sales_order_item WHERE order_id = o.id) quantity,
+                       (SELECT COALESCE(SUM(quantity - refund_qty), 0) FROM sales_order_item WHERE order_id = o.id) left_qty,
+                       (SELECT COUNT(*) FROM after_sale a
+                         WHERE a.order_id = o.id
+                           AND a.status IN ('PENDING_MERCHANT', 'WAIT_RETURN', 'ARBITRATING', 'REFUNDING')) open_after_sale,
+                       (SELECT a.status FROM after_sale a WHERE a.order_id = o.id ORDER BY a.id DESC LIMIT 1) after_sale_status,
+                       (SELECT a.after_sale_type FROM after_sale a WHERE a.order_id = o.id ORDER BY a.id DESC LIMIT 1) after_sale_type,
                        (o.order_status = 'COMPLETED' AND NOT EXISTS (
                            SELECT 1 FROM point_ledger p
                            WHERE p.member_id = o.member_id AND p.change_type = 'REVIEW'
@@ -90,11 +100,20 @@ public class MiniTradeController {
                 WHERE o.member_id = ?
                 ORDER BY o.id DESC
                 """, (rs, row) -> {
+            String status = rs.getString("order_status");
+            String afterStatus = rs.getString("after_sale_status");
+            String afterType = rs.getString("after_sale_type");
+            int openAfterSale = rs.getInt("open_after_sale");
+            int leftQty = rs.getBigDecimal("left_qty") == null ? 0 : rs.getBigDecimal("left_qty").intValue();
+            boolean refundable = "WAIT_SHIP".equals(status)
+                    || "SHIPPING".equals(status)
+                    || "WAIT_RECEIVE".equals(status)
+                    || "COMPLETED".equals(status);
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("id", rs.getLong("id"));
             item.put("orderNo", rs.getString("order_no"));
-            item.put("status", rs.getString("order_status"));
-            item.put("statusName", statusName(rs.getString("order_status")));
+            item.put("status", status);
+            item.put("statusName", statusName(status));
             item.put("amount", rs.getBigDecimal("payable_amount"));
             item.put("productName", rs.getString("product_name"));
             item.put("quantity", rs.getInt("quantity"));
@@ -102,8 +121,16 @@ public class MiniTradeController {
             item.put("pickupCode", rs.getString("pickup_code") == null ? "" : rs.getString("pickup_code"));
             item.put("createdAt", String.valueOf(rs.getTimestamp("created_at")).substring(0, 16));
             item.put("canReview", rs.getInt("can_review") == 1);
+            item.put("canRefund", refundable && openAfterSale == 0 && leftQty > 0);
+            item.put("afterSaleOpen", openAfterSale > 0);
+            item.put("afterSaleHint", afterSaleHint(afterStatus, afterType));
             return item;
         }, MemberContext.id()));
+    }
+
+    @PostMapping("/api/c/orders/{id}/refund")
+    public ApiResponse<Map<String, Object>> refund(@PathVariable long id) {
+        return ApiResponse.ok(afterSale.apply(MemberContext.id(), id));
     }
 
     @PostMapping("/api/c/orders/preview")
@@ -448,6 +475,22 @@ public class MiniTradeController {
 
     private static String json(Object value) {
         return String.valueOf(value == null ? "" : value).replace("\\", "\\\\").replace("\"", "\\\"");
+    }
+
+    private static String afterSaleHint(String status, String type) {
+        if (status == null || status.isBlank()) {
+            return "";
+        }
+        return switch (status) {
+            case "PENDING_MERCHANT" -> "REFUND_ONLY".equals(type)
+                    ? "退款还没完成，商家可以在售后里继续处理"
+                    : "已申请退货，等商家确认收回后再退款";
+            case "WAIT_RETURN" -> "请把货退回，商家确认收回后再退款";
+            case "REFUNDING" -> "退款处理中，钱正在退回微信";
+            case "REJECTED" -> "商家未同意，可以重新申请";
+            case "ARBITRATING" -> "平台正在处理";
+            default -> "";
+        };
     }
 
     private static String statusName(String status) {

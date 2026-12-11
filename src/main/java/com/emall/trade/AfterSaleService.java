@@ -106,17 +106,14 @@ public class AfterSaleService {
         return detail(id, "a.shop_id = ?", shopId);
     }
 
-    public Map<String, Object> receiveReturn(long accountId, long id) {
+    public Map<String, Object> receiveReturn(long accountId, long id, boolean restoreStock) {
         long shopId = catalog.merchantShopId(accountId);
         transactions.executeWithoutResult(status -> {
             CaseRow row = lockCase(id, "a.shop_id = ?", shopId);
-            if (!"WAIT_RETURN".equals(row.status())) {
-                throw new ApiException(400, "这单还没到确认收货");
+            if (!"PENDING_MERCHANT".equals(row.status()) && !"WAIT_RETURN".equals(row.status())) {
+                throw new ApiException(400, "这单现在不能退款");
             }
-            if (row.trackingNo() == null || row.trackingNo().isBlank()) {
-                throw new ApiException(400, "顾客还没填写退货单号");
-            }
-            stage(row, true);
+            stage(row, restoreStock);
         });
         return collect(id, "a.shop_id = ?", shopId);
     }
@@ -162,9 +159,18 @@ public class AfterSaleService {
     }
 
     public Map<String, Object> merchantRefund(long accountId, long orderId) {
-        long shopId = catalog.merchantShopId(accountId);
-        long caseId = transactions.execute(status -> openMerchantCase(accountId, shopId, orderId));
-        return collect(caseId, "a.shop_id = ?", shopId);
+        throw new ApiException(400, "请让顾客在小程序发起退款。货收回后，到售后处理里确认退款");
+    }
+
+    public Map<String, Object> apply(long memberId, long orderId) {
+        Outcome outcome = transactions.execute(status -> openMemberCase(memberId, orderId));
+        if (outcome == null) {
+            throw new ApiException(500, "退款申请没有提交成功");
+        }
+        if (outcome.immediate()) {
+            return collect(outcome.caseId(), "a.member_id = ?", memberId);
+        }
+        return detail(outcome.caseId(), "a.member_id = ?", memberId);
     }
 
     public Map<String, Object> refresh(long accountId, long id) {
@@ -197,25 +203,13 @@ public class AfterSaleService {
                 """, note, accountId, id);
     }
 
-    private long openMerchantCase(long accountId, long shopId, long orderId) {
-        OrderRow order = lockShopOrder(shopId, orderId);
-        if (!REFUNDABLE.contains(order.status()) && !"REFUNDING".equals(order.status())) {
+    private Outcome openMemberCase(long memberId, long orderId) {
+        OrderRow order = lockOrder(memberId, orderId);
+        if (!REFUNDABLE.contains(order.status())) {
             throw new ApiException(400, "这笔订单现在不能退款");
         }
-        List<Long> running = jdbc.query(
-                "SELECT id FROM after_sale WHERE order_id = ? AND status = 'REFUNDING' ORDER BY id DESC LIMIT 1",
-                (rs, index) -> rs.getLong("id"),
-                orderId
-        );
-        if (!running.isEmpty()) {
-            return running.get(0);
-        }
-        Integer open = jdbc.queryForObject("""
-                SELECT COUNT(*) FROM after_sale
-                WHERE order_id = ? AND status IN ('PENDING_MERCHANT', 'WAIT_RETURN', 'ARBITRATING')
-                """, Integer.class, orderId);
-        if (open != null && open > 0) {
-            throw new ApiException(400, "这单已有售后，请到售后处理里退款");
+        if (!canApply(order)) {
+            throw new ApiException(400, "这单已经在退款处理中");
         }
         List<ItemLine> requests = new ArrayList<>();
         for (ItemRow item : itemMap(order.id()).values()) {
@@ -228,20 +222,20 @@ public class AfterSaleService {
             throw new ApiException(400, "这单没有可退商品了");
         }
         List<RefundLine> lines = selected(order, requests);
+        boolean immediate = "WAIT_SHIP".equals(order.status());
         BigDecimal amount = order.payable().signum() <= 0 ? BigDecimal.ZERO : cap(order, lines);
         BigDecimal base = BigDecimal.ZERO;
         for (RefundLine line : lines) {
             base = base.add(line.amount());
         }
-        long caseId = insertCase(order, order.memberId(), "REFUND_ONLY", "OTHER", "商家主动退款", amount);
+        String type = immediate ? "REFUND_ONLY" : "RETURN_REFUND";
+        String note = immediate ? "未发货，申请退款" : "申请退货，收回后请退款";
+        long caseId = insertCase(order, memberId, type, "NOT_WANTED", note, amount);
         split(caseId, lines, amount, base.signum() == 0 ? BigDecimal.ONE : base);
-        jdbc.update("""
-                UPDATE after_sale
-                SET merchant_reply = '商家主动退款', merchant_handled_by = ?, merchant_handled_at = NOW()
-                WHERE id = ?
-                """, accountId, caseId);
-        stage(lockCase(caseId, "a.shop_id = ?", shopId), !PICKED.contains(order.status()));
-        return caseId;
+        if (immediate) {
+            stage(lockCase(caseId, "a.member_id = ?", memberId), true);
+        }
+        return new Outcome(caseId, immediate);
     }
 
     private void stage(CaseRow row, boolean restoreStock) {
@@ -562,17 +556,6 @@ public class AfterSaleService {
         return found.isEmpty() ? null : found.get(0);
     }
 
-    private OrderRow lockShopOrder(long shopId, long orderId) {
-        List<OrderRow> found = jdbc.query("""
-                SELECT id, shop_id, order_no, order_status, goods_amount, payable_amount, point_discount_amount, member_id
-                FROM sales_order WHERE id = ? AND shop_id = ? FOR UPDATE
-                """, (rs, row) -> orderRow(rs), orderId, shopId);
-        if (found.isEmpty()) {
-            throw new ApiException(404, "订单不存在");
-        }
-        return found.get(0);
-    }
-
     private static int fen(BigDecimal yuan) {
         if (yuan == null) {
             return 0;
@@ -771,7 +754,7 @@ public class AfterSaleService {
             return false;
         }
         Integer open = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM after_sale WHERE order_id = ? AND status IN ('PENDING_MERCHANT', 'WAIT_RETURN', 'ARBITRATING', 'REJECTED')",
+                "SELECT COUNT(*) FROM after_sale WHERE order_id = ? AND status IN ('PENDING_MERCHANT', 'WAIT_RETURN', 'ARBITRATING', 'REFUNDING')",
                 Integer.class,
                 order.id()
         );
@@ -1038,6 +1021,12 @@ public class AfterSaleService {
     }
 
     public record ReplyRequest(String reply) {
+    }
+
+    public record SettleRequest(Boolean restoreStock) {
+    }
+
+    private record Outcome(long caseId, boolean immediate) {
     }
 
     public record VerdictRequest(String support, String result) {

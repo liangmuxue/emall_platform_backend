@@ -214,10 +214,26 @@ public class MiniPointsService {
     }
 
     @Transactional
-    public void review(long memberId, long orderId, String text, boolean withPhoto) {
+    public void review(
+            long memberId,
+            long orderId,
+            String text,
+            int productScore,
+            int deliveryScore,
+            int speedScore,
+            List<String> images
+    ) {
         if (text == null || text.isBlank()) {
-            throw new ApiException(400, "请填写文字评价");
+            throw new ApiException(400, "请填写评论");
         }
+        String content = text.trim();
+        if (content.length() > 500) {
+            throw new ApiException(400, "评论不能超过 500 字");
+        }
+        int product = score(productScore, "请给商品评价打星");
+        int delivery = score(deliveryScore, "请给配送服务打星");
+        int speed = score(speedScore, "请给送货速度打星");
+        List<String> photos = photos(images);
         lock(memberId);
         List<String> orders = jdbc.query("""
                 SELECT order_no FROM sales_order
@@ -230,8 +246,66 @@ public class MiniPointsService {
         if (claimed(memberId, "REVIEW", orderNo)) {
             throw new ApiException(400, "该订单已评价");
         }
-        int points = withPhoto ? 20 : 10;
-        grant(memberId, points, "REVIEW", "BEHAVIOR", orderNo, withPhoto ? "文字评价并附实拍图" : "文字评价");
+        org.springframework.jdbc.support.GeneratedKeyHolder keys = new org.springframework.jdbc.support.GeneratedKeyHolder();
+        jdbc.update(connection -> {
+            var statement = connection.prepareStatement("""
+                    INSERT INTO product_review
+                    (order_id, member_id, review_content, product_score, delivery_score, speed_score, status)
+                    VALUES (?, ?, ?, ?, ?, ?, 'VISIBLE')
+                    """, new String[]{"id"});
+            statement.setLong(1, orderId);
+            statement.setLong(2, memberId);
+            statement.setString(3, content);
+            statement.setInt(4, product);
+            statement.setInt(5, delivery);
+            statement.setInt(6, speed);
+            return statement;
+        }, keys);
+        Number reviewId = keys.getKey();
+        if (reviewId == null) {
+            throw new ApiException(500, "评价没有保存成功");
+        }
+        int sort = 0;
+        for (String photo : photos) {
+            jdbc.update("""
+                    INSERT INTO file_asset
+                    (biz_type, biz_id, file_type, file_url, sort_no, uploader_type, uploader_ref_id)
+                    VALUES ('REVIEW', ?, 'IMAGE', ?, ?, 'MEMBER', ?)
+                    """, reviewId.longValue(), photo, sort, memberId);
+            sort++;
+        }
+        int points = photos.isEmpty() ? 10 : 20;
+        grant(memberId, points, "REVIEW", "BEHAVIOR", orderNo, photos.isEmpty() ? "文字评价" : "文字评价并附实拍图");
+    }
+
+    private static int score(int value, String message) {
+        if (value < 1 || value > 5) {
+            throw new ApiException(400, message);
+        }
+        return value;
+    }
+
+    private static List<String> photos(List<String> images) {
+        if (images == null || images.isEmpty()) {
+            return List.of();
+        }
+        List<String> urls = new ArrayList<>();
+        for (String image : images) {
+            String url = image == null ? "" : image.trim();
+            if (url.isEmpty()) {
+                continue;
+            }
+            boolean stored = (url.startsWith("https://") || url.startsWith("http://"))
+                    && (url.contains("/files/") || url.contains("/emall/"));
+            if (url.length() > 500 || !stored) {
+                throw new ApiException(400, "图片地址无效");
+            }
+            urls.add(url);
+        }
+        if (urls.size() > 3) {
+            throw new ApiException(400, "最多上传 3 张图片");
+        }
+        return urls;
     }
 
     @Transactional

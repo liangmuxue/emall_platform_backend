@@ -69,7 +69,15 @@ public class MiniPointsController {
         if (body == null || body.orderId() == null) {
             throw new ApiException(400, "请选择订单");
         }
-        points.review(MemberContext.id(), body.orderId(), body.text(), Boolean.TRUE.equals(body.withPhoto()));
+        points.review(
+                MemberContext.id(),
+                body.orderId(),
+                body.text(),
+                body.productScore() == null ? 0 : body.productScore(),
+                body.deliveryScore() == null ? 0 : body.deliveryScore(),
+                body.speedScore() == null ? 0 : body.speedScore(),
+                body.images()
+        );
         return ApiResponse.ok(Map.of("ok", true));
     }
 
@@ -102,7 +110,15 @@ public class MiniPointsController {
     public record ActivityBody(String id, String answer) {
     }
 
-    public record ReviewBody(Long orderId, String text, Boolean withPhoto) {
+    public record ReviewBody(
+            Long orderId,
+            String text,
+            Boolean withPhoto,
+            Integer productScore,
+            Integer deliveryScore,
+            Integer speedScore,
+            java.util.List<String> images
+    ) {
     }
 
     public record ExchangeBody(String giftId) {

@@ -28,7 +28,7 @@ public class UploadController {
         this.storage = storage;
     }
 
-    @PostMapping("/api/merchant/uploads")
+    @PostMapping({"/api/merchant/uploads", "/api/c/uploads"})
     public ApiResponse<Map<String, String>> upload(HttpServletRequest request, @RequestParam("file") MultipartFile file)
             throws IOException {
         if (file == null || file.isEmpty()) {
@@ -72,7 +72,7 @@ public class UploadController {
             return "image/jpeg";
         }
         if (declared.isEmpty() || "application/octet-stream".equals(declared)) {
-            return "";
+            return "image/jpeg";
         }
         return declared;
     }

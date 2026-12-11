@@ -290,8 +290,8 @@ public class MiniCatalogService {
     }
 
     private List<Map<String, Object>> reviews(long spuId) {
-        return jdbc.query("""
-                SELECT r.review_content, r.created_at, m.nickname
+        List<Map<String, Object>> rows = jdbc.query("""
+                SELECT r.id, r.review_content, r.product_score, r.delivery_score, r.speed_score, r.created_at, m.nickname
                 FROM product_review r
                 JOIN member_account m ON m.id = r.member_id
                 WHERE r.status = 'VISIBLE'
@@ -300,11 +300,48 @@ public class MiniCatalogService {
                 LIMIT 20
                 """, (rs, row) -> {
             Map<String, Object> review = new LinkedHashMap<>();
+            review.put("id", rs.getLong("id"));
             review.put("user", rs.getString("nickname"));
             review.put("text", blank(rs.getString("review_content")));
+            review.put("productScore", scoreValue(rs, "product_score"));
+            review.put("deliveryScore", scoreValue(rs, "delivery_score"));
+            review.put("speedScore", scoreValue(rs, "speed_score"));
+            review.put("images", new ArrayList<String>());
             review.put("date", String.valueOf(rs.getTimestamp("created_at")).substring(0, 10));
             return review;
         }, spuId);
+        if (rows.isEmpty()) {
+            return rows;
+        }
+        StringBuilder marks = new StringBuilder();
+        List<Object> ids = new ArrayList<>();
+        for (Map<String, Object> row : rows) {
+            if (!marks.isEmpty()) {
+                marks.append(',');
+            }
+            marks.append('?');
+            ids.add(row.get("id"));
+        }
+        Map<Long, List<String>> images = new LinkedHashMap<>();
+        jdbc.query(
+                "SELECT biz_id, file_url FROM file_asset WHERE biz_type = 'REVIEW' AND biz_id IN (" + marks + ") ORDER BY sort_no, id",
+                rs -> {
+                    images.computeIfAbsent(rs.getLong("biz_id"), key -> new ArrayList<>()).add(blank(rs.getString("file_url")));
+                },
+                ids.toArray()
+        );
+        for (Map<String, Object> row : rows) {
+            List<String> found = images.get(row.get("id"));
+            if (found != null) {
+                row.put("images", found);
+            }
+        }
+        return rows;
+    }
+
+    private static Integer scoreValue(java.sql.ResultSet rs, String column) throws java.sql.SQLException {
+        int value = rs.getInt(column);
+        return rs.wasNull() ? null : value;
     }
 
     private static Map<String, Object> card(

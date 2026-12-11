@@ -47,6 +47,21 @@ public class SchemaPatch implements ApplicationRunner {
                 "fake_sold_count",
                 "ALTER TABLE product_spu ADD COLUMN fake_sold_count INT UNSIGNED NOT NULL DEFAULT 0 COMMENT '展示附加已售，顾客看到的已售等于真实销量加这个数' AFTER sold_count"
         );
+        addColumn(
+                "product_review",
+                "product_score",
+                "ALTER TABLE product_review ADD COLUMN product_score TINYINT UNSIGNED NULL COMMENT '商品评价，1到5星' AFTER review_content"
+        );
+        addColumn(
+                "product_review",
+                "delivery_score",
+                "ALTER TABLE product_review ADD COLUMN delivery_score TINYINT UNSIGNED NULL COMMENT '配送服务，1到5星' AFTER product_score"
+        );
+        addColumn(
+                "product_review",
+                "speed_score",
+                "ALTER TABLE product_review ADD COLUMN speed_score TINYINT UNSIGNED NULL COMMENT '送货速度，1到5星' AFTER delivery_score"
+        );
         if (columnRequired("product_sku", "unit_name")) {
             jdbc.update(
                     "ALTER TABLE product_sku MODIFY unit_name VARCHAR(20) NULL COMMENT '可售规格的单位，分组规格为空'"

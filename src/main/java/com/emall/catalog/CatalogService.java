@@ -246,7 +246,7 @@ public class CatalogService {
 
     public List<Map<String, Object>> merchantReviews(long shopId) {
         return jdbc.query("""
-                SELECT r.id, r.review_content, r.status, r.created_at, o.order_no, m.nickname,
+                SELECT r.id, r.review_content, r.product_score, r.delivery_score, r.speed_score, r.status, r.created_at, o.order_no, m.nickname,
                        (SELECT product_name_snapshot FROM sales_order_item WHERE order_id = r.order_id ORDER BY id LIMIT 1) product_name
                 FROM product_review r
                 JOIN sales_order o ON o.id = r.order_id
@@ -257,6 +257,7 @@ public class CatalogService {
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("id", rs.getLong("id"));
             item.put("content", rs.getString("review_content"));
+            item.put("scores", scoreLine(rs.getObject("product_score"), rs.getObject("delivery_score"), rs.getObject("speed_score")));
             item.put("status", rs.getString("status"));
             item.put("statusName", "HIDDEN".equals(rs.getString("status")) ? "已屏蔽" : "展示中");
             item.put("orderNo", rs.getString("order_no"));
@@ -265,6 +266,13 @@ public class CatalogService {
             item.put("createdAt", String.valueOf(rs.getTimestamp("created_at")).substring(0, 16));
             return item;
         }, shopId);
+    }
+
+    private static String scoreLine(Object product, Object delivery, Object speed) {
+        if (product == null || delivery == null || speed == null) {
+            return "";
+        }
+        return "商品" + product + "星 · 配送" + delivery + "星 · 速度" + speed + "星";
     }
 
     @Transactional

@@ -81,6 +81,7 @@ public class MiniTradeController {
 
     @GetMapping("/api/c/orders")
     public ApiResponse<List<Map<String, Object>>> orders() {
+        afterSale.syncMemberRefunds(MemberContext.id());
         return ApiResponse.ok(jdbc.query("""
                 SELECT o.id, o.order_no, o.order_status, o.payable_amount, o.fulfillment_mode, o.pickup_code, o.created_at,
                        (SELECT product_name_snapshot FROM sales_order_item WHERE order_id = o.id ORDER BY id LIMIT 1) product_name,

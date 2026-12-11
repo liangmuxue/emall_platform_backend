@@ -162,6 +162,26 @@ public class AfterSaleService {
         throw new ApiException(400, "请让顾客在小程序发起退款。货收回后，到售后处理里确认退款");
     }
 
+    public void syncMemberRefunds(long memberId) {
+        if (!wechat.ready()) {
+            return;
+        }
+        List<Long> ids = jdbc.query("""
+                SELECT a.id
+                FROM after_sale a
+                JOIN sales_order o ON o.id = a.order_id
+                WHERE o.member_id = ? AND a.status = 'REFUNDING'
+                ORDER BY a.id DESC
+                """, (rs, index) -> rs.getLong("id"), memberId);
+        for (Long id : ids) {
+            try {
+                collect(id, "a.member_id = ?", memberId);
+            } catch (RuntimeException ignored) {
+                // 微信还在处理或暂时查不到时，订单列表照常返回
+            }
+        }
+    }
+
     public Map<String, Object> apply(long memberId, long orderId) {
         Outcome outcome = transactions.execute(status -> openMemberCase(memberId, orderId));
         if (outcome == null) {

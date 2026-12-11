@@ -79,6 +79,18 @@ public class CatalogController {
         return ApiResponse.ok(catalog.merchantReviews(shopId));
     }
 
+    @PostMapping("/api/merchant/reviews/{id}/approve")
+    public ApiResponse<Void> approveReview(HttpServletRequest request, @PathVariable long id) {
+        catalog.approveReview(catalog.merchantShopId(session(request).accountId()), id);
+        return ApiResponse.ok(null);
+    }
+
+    @PostMapping("/api/merchant/reviews/{id}/reject")
+    public ApiResponse<Void> rejectReview(HttpServletRequest request, @PathVariable long id) {
+        catalog.rejectReview(catalog.merchantShopId(session(request).accountId()), id);
+        return ApiResponse.ok(null);
+    }
+
     @GetMapping("/api/merchant/products")
     public ApiResponse<List<Map<String, Object>>> merchantProducts(HttpServletRequest request) {
         long shopId = catalog.merchantShopId(session(request).accountId());

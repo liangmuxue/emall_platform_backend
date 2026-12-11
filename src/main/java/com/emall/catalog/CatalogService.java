@@ -268,6 +268,67 @@ public class CatalogService {
         }, shopId);
     }
 
+    @Transactional
+    public void approveReview(long shopId, long id) {
+        int updated = jdbc.update("""
+                UPDATE product_review r
+                JOIN sales_order o ON o.id = r.order_id
+                SET r.status = 'VISIBLE'
+                WHERE r.id = ? AND o.shop_id = ? AND r.status = 'PENDING'
+                """, id, shopId);
+        if (updated == 0) {
+            throw new ApiException(400, "这条评价不用再通过");
+        }
+    }
+
+    @Transactional
+    public void rejectReview(long shopId, long id) {
+        List<Map<String, Object>> found = jdbc.query("""
+                SELECT r.member_id, r.status, o.order_no
+                FROM product_review r
+                JOIN sales_order o ON o.id = r.order_id
+                WHERE r.id = ? AND o.shop_id = ?
+                """, (rs, row) -> {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("memberId", rs.getLong("member_id"));
+            item.put("status", rs.getString("status"));
+            item.put("orderNo", rs.getString("order_no"));
+            return item;
+        }, id, shopId);
+        if (found.isEmpty()) {
+            throw new ApiException(404, "评价不存在");
+        }
+        if (!"PENDING".equals(found.get(0).get("status"))) {
+            throw new ApiException(400, "这条评价不用再驳回");
+        }
+        jdbc.update("UPDATE product_review SET status = 'REJECTED' WHERE id = ?", id);
+        long memberId = ((Number) found.get(0).get("memberId")).longValue();
+        String orderNo = String.valueOf(found.get(0).get("orderNo"));
+        Integer gained = jdbc.queryForObject("""
+                SELECT COALESCE(SUM(change_points), 0) FROM point_ledger
+                WHERE member_id = ? AND change_type = 'REVIEW' AND related_no = ?
+                """, Integer.class, memberId, orderNo);
+        int points = gained == null ? 0 : gained;
+        if (points <= 0) {
+            return;
+        }
+        Integer last = jdbc.queryForObject(
+                "SELECT points_after FROM point_ledger WHERE member_id = ? ORDER BY id DESC LIMIT 1",
+                Integer.class,
+                memberId
+        );
+        int balance = last == null ? 0 : last;
+        int take = Math.min(points, Math.max(balance, 0));
+        if (take <= 0) {
+            return;
+        }
+        jdbc.update("""
+                INSERT INTO point_ledger
+                (ledger_no, member_id, change_type, change_points, point_bucket, points_after, related_no, remark)
+                VALUES (?, ?, 'REVIEW', ?, 'BEHAVIOR', ?, ?, '商家驳回评价并扣回积分')
+                """, "PT" + System.currentTimeMillis(), memberId, -take, balance - take, orderNo);
+    }
+
     private static String reviewStatusName(String status) {
         if ("PENDING".equals(status)) {
             return "审核中";

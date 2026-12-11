@@ -93,6 +93,7 @@ public final class AccessCatalog {
             new Prefix("/products", "products"),
             new Prefix("/categories", "categories"),
             new Prefix("/orders", "orders"),
+            new Prefix("/reviews", "orders"),
             new Prefix("/after-sales", "aftersale"),
             new Prefix("/activities", "marketing"),
             new Prefix("/settlements", "settlement")

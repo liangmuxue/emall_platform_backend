@@ -136,8 +136,12 @@ public class OrderPaymentService {
 
     private void settle(long orderId, long memberId, BigDecimal amount, String transactionId) {
         List<Map<String, Object>> lines = jdbc.query(
-                "SELECT sku_id, quantity FROM sales_order_item WHERE order_id = ?",
-                (rs, row) -> Map.of("skuId", rs.getLong("sku_id"), "quantity", rs.getInt("quantity")),
+                "SELECT sku_id, spu_id, quantity FROM sales_order_item WHERE order_id = ?",
+                (rs, row) -> Map.of(
+                        "skuId", rs.getLong("sku_id"),
+                        "spuId", rs.getLong("spu_id"),
+                        "quantity", rs.getInt("quantity")
+                ),
                 orderId
         );
         for (Map<String, Object> line : lines) {
@@ -150,6 +154,11 @@ public class OrderPaymentService {
             if (updated == 0) {
                 throw new ApiException(400, "库存不足");
             }
+            jdbc.update(
+                    "UPDATE product_spu SET sold_count = sold_count + ? WHERE id = ?",
+                    line.get("quantity"),
+                    line.get("spuId")
+            );
         }
         jdbc.update("""
                 UPDATE sales_order

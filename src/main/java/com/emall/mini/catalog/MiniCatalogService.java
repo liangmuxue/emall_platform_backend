@@ -13,6 +13,7 @@ import com.emall.api.ApiException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -420,6 +421,62 @@ public class MiniCatalogService {
                 row.put("talks", found);
             }
         }
+    }
+
+    public Map<String, Object> reply(long memberId, long reviewId, String content) {
+        String text = content == null ? "" : content.trim();
+        if (text.isEmpty()) {
+            throw new ApiException(400, "请填写回复");
+        }
+        if (text.length() > 500) {
+            throw new ApiException(400, "回复最多 500 字");
+        }
+        List<long[]> found = jdbc.query("""
+                SELECT r.member_id, r.anonymous
+                FROM product_review r
+                WHERE r.id = ? AND r.status = 'VISIBLE'
+                """, (rs, row) -> new long[]{rs.getLong("member_id"), rs.getInt("anonymous")}, reviewId);
+        if (found.isEmpty()) {
+            throw new ApiException(400, "这条评价暂时不能回复");
+        }
+        long buyerId = found.get(0)[0];
+        boolean anonymous = found.get(0)[1] == 1;
+        GeneratedKeyHolder keys = new GeneratedKeyHolder();
+        jdbc.update(connection -> {
+            var statement = connection.prepareStatement("""
+                    INSERT INTO review_reply (review_id, parent_id, author_type, member_id, content, status)
+                    VALUES (?, NULL, 'MEMBER', ?, ?, 'PENDING')
+                    """, new String[]{"id"});
+            statement.setLong(1, reviewId);
+            statement.setLong(2, memberId);
+            statement.setString(3, text);
+            return statement;
+        }, keys);
+        Number replyId = keys.getKey();
+        if (replyId == null) {
+            throw new ApiException(500, "回复没有保存成功");
+        }
+        String nickname = jdbc.queryForObject(
+                "SELECT nickname FROM member_account WHERE id = ?",
+                String.class,
+                memberId
+        );
+        java.sql.Timestamp created = jdbc.queryForObject(
+                "SELECT created_at FROM review_reply WHERE id = ?",
+                java.sql.Timestamp.class,
+                replyId.longValue()
+        );
+        boolean buyer = memberId == buyerId;
+        String name = buyer && anonymous ? "匿名用户" : blank(nickname);
+        Map<String, Object> talk = new LinkedHashMap<>();
+        talk.put("id", replyId.longValue());
+        talk.put("role", buyer ? "购买用户" : "其他用户");
+        talk.put("roleKey", buyer ? "buyer" : "other");
+        talk.put("name", name.isBlank() ? "会员" : name);
+        talk.put("content", text);
+        String time = created == null ? "" : created.toString();
+        talk.put("time", time.length() >= 16 ? time.substring(5, 16) : time);
+        return talk;
     }
 
     private static String specLabel(String json) {

@@ -114,7 +114,7 @@ public class SchemaPatch implements ApplicationRunner {
                       member_id BIGINT UNSIGNED NULL,
                       merchant_account_id BIGINT UNSIGNED NULL,
                       content VARCHAR(500) NOT NULL,
-                      status VARCHAR(20) NOT NULL DEFAULT 'VISIBLE' COMMENT 'VISIBLE 展示 / HIDDEN 屏蔽',
+                      status VARCHAR(20) NOT NULL DEFAULT 'VISIBLE' COMMENT '会员回复先 PENDING，商家审核通过后 VISIBLE，驳回 REJECTED，屏蔽 HIDDEN',
                       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
                       INDEX idx_reply_review (review_id, id),
                       INDEX idx_reply_parent (parent_id),

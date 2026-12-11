@@ -101,6 +101,28 @@ public class CatalogController {
         return ApiResponse.ok(null);
     }
 
+    @PostMapping("/api/merchant/review-replies/{id}/approve")
+    public ApiResponse<Void> approveReply(
+            HttpServletRequest request,
+            @PathVariable long id,
+            @RequestBody(required = false) ReviewReply body
+    ) {
+        long accountId = session(request).accountId();
+        catalog.decideReply(catalog.merchantShopId(accountId), accountId, id, true, body == null ? null : body.reply());
+        return ApiResponse.ok(null);
+    }
+
+    @PostMapping("/api/merchant/review-replies/{id}/reject")
+    public ApiResponse<Void> rejectReply(
+            HttpServletRequest request,
+            @PathVariable long id,
+            @RequestBody(required = false) ReviewReply body
+    ) {
+        long accountId = session(request).accountId();
+        catalog.decideReply(catalog.merchantShopId(accountId), accountId, id, false, body == null ? null : body.reply());
+        return ApiResponse.ok(null);
+    }
+
     @GetMapping("/api/merchant/products")
     public ApiResponse<List<Map<String, Object>>> merchantProducts(HttpServletRequest request) {
         long shopId = catalog.merchantShopId(session(request).accountId());

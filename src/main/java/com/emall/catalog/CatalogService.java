@@ -266,10 +266,12 @@ public class CatalogService {
             item.put("memberName", rs.getString("nickname"));
             item.put("productName", rs.getString("product_name"));
             item.put("images", new ArrayList<String>());
+            item.put("pendingReplies", new ArrayList<Map<String, Object>>());
             item.put("createdAt", String.valueOf(rs.getTimestamp("created_at")).substring(0, 16));
             return item;
         }, shopId);
         attachReviewImages(rows);
+        attachPendingReplies(rows, shopId);
         return rows;
     }
 
@@ -331,6 +333,26 @@ public class CatalogService {
                 """, "PT" + System.currentTimeMillis(), memberId, -take, balance - take, orderNo);
     }
 
+    @Transactional
+    public void decideReply(long shopId, long accountId, long replyId, boolean pass, String reply) {
+        List<Long> reviewIds = jdbc.query("""
+                SELECT p.review_id
+                FROM review_reply p
+                JOIN product_review r ON r.id = p.review_id
+                JOIN sales_order o ON o.id = r.order_id
+                WHERE p.id = ? AND o.shop_id = ? AND p.author_type = 'MEMBER' AND p.status = 'PENDING'
+                """, (rs, row) -> rs.getLong("review_id"), replyId, shopId);
+        if (reviewIds.isEmpty()) {
+            throw new ApiException(400, "这条回复不用再审核");
+        }
+        jdbc.update(
+                "UPDATE review_reply SET status = ? WHERE id = ? AND status = 'PENDING'",
+                pass ? "VISIBLE" : "REJECTED",
+                replyId
+        );
+        saveReply(reviewIds.get(0), accountId, reply);
+    }
+
     private boolean pendingReview(long shopId, long id) {
         Integer count = jdbc.queryForObject("""
                 SELECT COUNT(*)
@@ -353,6 +375,36 @@ public class CatalogService {
                 INSERT INTO review_reply (review_id, parent_id, author_type, merchant_account_id, content, status)
                 VALUES (?, NULL, 'MERCHANT', ?, ?, 'VISIBLE')
                 """, reviewId, accountId, text);
+    }
+
+    private void attachPendingReplies(List<Map<String, Object>> rows, long shopId) {
+        if (rows.isEmpty()) {
+            return;
+        }
+        Map<Long, List<Map<String, Object>>> pending = new LinkedHashMap<>();
+        jdbc.query("""
+                SELECT p.id, p.review_id, p.content, p.created_at, m.nickname
+                FROM review_reply p
+                JOIN product_review r ON r.id = p.review_id
+                JOIN sales_order o ON o.id = r.order_id
+                LEFT JOIN member_account m ON m.id = p.member_id
+                WHERE o.shop_id = ? AND p.author_type = 'MEMBER' AND p.status = 'PENDING'
+                ORDER BY p.id
+                """, rs -> {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", rs.getLong("id"));
+            item.put("content", rs.getString("content") == null ? "" : rs.getString("content"));
+            item.put("memberName", rs.getString("nickname") == null ? "会员" : rs.getString("nickname"));
+            String created = String.valueOf(rs.getTimestamp("created_at"));
+            item.put("createdAt", created.length() >= 16 ? created.substring(0, 16) : created);
+            pending.computeIfAbsent(rs.getLong("review_id"), key -> new ArrayList<>()).add(item);
+        }, shopId);
+        for (Map<String, Object> row : rows) {
+            List<Map<String, Object>> found = pending.get(((Number) row.get("id")).longValue());
+            if (found != null) {
+                row.put("pendingReplies", found);
+            }
+        }
     }
 
     private void attachReviewImages(List<Map<String, Object>> rows) {

@@ -56,6 +56,7 @@ public class MemberAuthFilter extends OncePerRequestFilter {
                 || path.startsWith("/api/c/points")
                 || path.startsWith("/api/c/uploads")
                 || path.startsWith("/api/c/addresses")
+                || path.startsWith("/api/c/reviews")
                 || path.startsWith("/api/c/advisor/profile");
     }
 

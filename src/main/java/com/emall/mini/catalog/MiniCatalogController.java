@@ -4,11 +4,14 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import com.emall.api.ApiException;
 import com.emall.api.ApiResponse;
 import com.emall.mini.auth.MemberContext;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -47,6 +50,17 @@ public class MiniCatalogController {
     @GetMapping("/api/c/products/{id}")
     public ApiResponse<Map<String, Object>> product(@PathVariable long id) {
         return ApiResponse.ok(catalog.product(id));
+    }
+
+    @PostMapping("/api/c/reviews/{id}/replies")
+    public ApiResponse<Map<String, Object>> reply(@PathVariable long id, @RequestBody ReplyBody body) {
+        if (body == null) {
+            throw new ApiException(400, "请填写回复");
+        }
+        return ApiResponse.ok(catalog.reply(MemberContext.id(), id, body.content()));
+    }
+
+    public record ReplyBody(String content) {
     }
 
     private int pendingMedicine() {

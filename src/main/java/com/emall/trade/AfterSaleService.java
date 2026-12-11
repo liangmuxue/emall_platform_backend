@@ -605,7 +605,8 @@ public class AfterSaleService {
                 VALUES (?, 'REFUND_BACK', ?, ?, ?, ?, '售后退回库存')
                 """, line.skuId(), line.quantity(), available, after, orderNo);
         jdbc.update(
-                "UPDATE product_spu SET sold_count = GREATEST(sold_count - ?, 0) WHERE id = ?",
+                "UPDATE product_spu SET sold_count = IF(sold_count >= ?, sold_count - ?, 0) WHERE id = ?",
+                line.quantity(),
                 line.quantity(),
                 line.spuId()
         );

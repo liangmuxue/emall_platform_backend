@@ -19,6 +19,10 @@ import javax.imageio.ImageIO;
 import com.emall.api.ApiException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.rendering.ImageType;
+import org.apache.pdfbox.rendering.PDFRenderer;
+import org.apache.pdfbox.text.PDFTextStripper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -66,9 +70,15 @@ public class ReportVisionClient {
         this.client = RestClient.builder().baseUrl(baseUrl.trim()).requestFactory(factory).build();
     }
 
-    /** 上传的报告图片 → 规整后的报告文本。失败时抛出给页面展示的说明。 */
+    /** 上传的报告照片或 PDF → 规整后的报告文本。失败时抛出给页面展示的说明。 */
     public String extract(MultipartFile file) {
         byte[] bytes = readUpload(file);
+        if (pdf(bytes)) {
+            return extractPdf(bytes);
+        }
+        if (!image(bytes)) {
+            throw new ApiException(400, "请选择照片或 PDF");
+        }
         if (apiKey.isBlank()) {
             throw new ApiException(503, "报告解读还没有配置");
         }
@@ -80,25 +90,57 @@ public class ReportVisionClient {
         return text;
     }
 
-    /** 图片没读到、过大或格式不对，都算上传失败。 */
+    /** 文件没读到或过大，都算上传失败。 */
     private byte[] readUpload(MultipartFile file) {
         if (file == null || file.isEmpty()) {
-            throw new ApiException(400, "图片没有上传成功，请重新选择");
+            throw new ApiException(400, "文件没有上传成功，请重新选择");
         }
         if (file.getSize() > MAX_BYTES) {
-            throw new ApiException(400, "图片请小于 8MB");
+            throw new ApiException(400, "文件请小于 8MB");
         }
-        byte[] bytes;
         try {
-            bytes = file.getBytes();
+            return file.getBytes();
         } catch (Exception exception) {
-            log.warn("Report image upload unreadable");
-            throw new ApiException(400, "图片没有上传成功，请重新选择");
+            log.warn("Report file upload unreadable");
+            throw new ApiException(400, "文件没有上传成功，请重新选择");
         }
-        if (!image(bytes)) {
-            throw new ApiException(400, "请上传报告图片");
+    }
+
+    /** 文字版 PDF 直接取文字；扫描版用现有视觉模型识别前两页。 */
+    private String extractPdf(byte[] bytes) {
+        try (var document = Loader.loadPDF(bytes)) {
+            String written = tidy(new PDFTextStripper().getText(document));
+            if (!unreadable(written)) {
+                return written;
+            }
+            if (apiKey.isBlank()) {
+                throw new ApiException(503, "报告解读还没有配置");
+            }
+            PDFRenderer renderer = new PDFRenderer(document);
+            int pages = Math.min(document.getNumberOfPages(), 2);
+            StringBuilder seen = new StringBuilder();
+            for (int i = 0; i < pages; i++) {
+                BufferedImage image = renderer.renderImageWithDPI(i, 110, ImageType.RGB);
+                String page = tidy(callVision(new Prepared(jpeg(image, 1280), "image/jpeg")));
+                if (page.isBlank()) {
+                    continue;
+                }
+                if (!seen.isEmpty()) {
+                    seen.append('\n');
+                }
+                seen.append(page);
+            }
+            String text = seen.toString().trim();
+            if (unreadable(text)) {
+                throw new ApiException(400, "这份 PDF 没有看清文字，请换清晰照片或文字版 PDF");
+            }
+            return text;
+        } catch (ApiException exception) {
+            throw exception;
+        } catch (Exception exception) {
+            log.warn("Report PDF read failed");
+            throw new ApiException(502, "这份 PDF 暂时读不了，请改用照片");
         }
-        return bytes;
     }
 
     /**
@@ -268,6 +310,10 @@ public class ReportVisionClient {
 
     private boolean ocrModel() {
         return model.toLowerCase(Locale.ROOT).contains("ocr");
+    }
+
+    private static boolean pdf(byte[] bytes) {
+        return bytes.length >= 5 && bytes[0] == '%' && bytes[1] == 'P' && bytes[2] == 'D' && bytes[3] == 'F';
     }
 
     private static boolean image(byte[] bytes) {

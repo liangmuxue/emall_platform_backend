@@ -31,12 +31,9 @@ public class ReportController {
     }
 
     @PostMapping("/api/c/reports/interpret")
-    public ApiResponse<Map<String, String>> interpret(@RequestBody InterpretBody body) {
+    public ApiResponse<Map<String, Object>> interpret(@RequestBody InterpretBody body) {
         String reportText = body == null ? "" : body.reportText();
-        return ApiResponse.ok(Map.of(
-                "interpretation", text.interpret(reportText),
-                "disclaimer", ReportTextClient.DISCLAIMER
-        ));
+        return ApiResponse.ok(text.interpret(reportText));
     }
 
     public record InterpretBody(String reportText) {

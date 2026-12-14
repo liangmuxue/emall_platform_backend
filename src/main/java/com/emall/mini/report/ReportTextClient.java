@@ -2,6 +2,7 @@ package com.emall.mini.report;
 
 import java.net.SocketTimeoutException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -50,8 +51,8 @@ public class ReportTextClient {
         this.client = RestClient.builder().baseUrl(baseUrl.trim()).requestFactory(factory).build();
     }
 
-    /** 报告文本 → 一次解读。文案末尾固定带上免责说明。 */
-    public String interpret(String reportText) {
+    /** 报告文本 → 一次解读。页面按摘要、异常项、解释和日常参考分块展示。 */
+    public Map<String, Object> interpret(String reportText) {
         String source = reportText == null ? "" : reportText.trim();
         if (source.isBlank()) {
             throw new ApiException(400, ReportVisionClient.BLURRY);
@@ -62,44 +63,124 @@ public class ReportTextClient {
         if (apiKey.isBlank()) {
             throw new ApiException(503, "报告解读还没有配置");
         }
-        String text = callText(source).trim();
-        if (text.isBlank()) {
+        String raw = callText(source).trim();
+        if (raw.isBlank()) {
             throw new ApiException(502, "解读没有生成，请稍后再试");
         }
-        if (!text.contains("不能替代医生")) {
-            text = text + "\n\n" + DISCLAIMER;
-        }
-        return text;
+        Map<String, Object> reading = parse(raw);
+        reading.put("disclaimer", DISCLAIMER);
+        return reading;
     }
 
-    /** 文本模型只解读这一份报告，不回答别的问题，也不邀请继续对话。 */
+    /** 文本模型只输出固定 JSON，方便页面分成卡片，而不是一整段 Markdown。 */
     private String callText(String reportText) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", model);
         body.put("temperature", 0.2);
-        body.put("max_tokens", 1200);
+        body.put("max_tokens", 1600);
         body.put("messages", List.of(
                 Map.of("role", "system", "content", """
                         你是健康科普助手。只根据用户给出的这一份报告文本做一次解读。
                         不要提问，不要建议继续发送消息，不要写成对话。
                         不下诊断，不开药，不给剂量，不编造文本里没有的数字。
+                        只输出一个 JSON 对象，不要 Markdown，不要代码块。
                         """),
                 Map.of("role", "user", "content", """
-                        请解读下面这份报告，按这个顺序写：
-                        1. 用一两句话说明报告主要在看什么。
-                        2. 标出异常或需要留意的指标。每一项写出项目、结果、参考范围（文本里有才写），并注明偏高、偏低或需留意。没有明确超出参考范围的项目时，直接说明未看到明确异常项。
-                        3. 用通俗的话解释这些结果可能在说什么。
-                        4. 给出日常生活上的参考说明。
-                        文本不像检验或检查报告时，说明无法据此解读。
+                        请解读下面这份报告，只输出 JSON，字段如下：
+                        summary：一两句话，说明报告主要在看什么。
+                        flags：数组，只放超出参考范围或报告已标明异常的项目。没有则是空数组。
+                        每一项包含 name、value、unit、range、level、note。
+                        level 只能是“偏高”“偏低”“需留意”之一。
+                        note 只用一句通俗话，不要诊断。
+                        explain：两三句通俗解释，不要再把每个数字罗列一遍。
+                        advice：两三句日常生活参考。
+                        文本不像检验或检查报告时，summary 说明无法据此解读，flags 为空数组，explain 和 advice 为空字符串。
                         忽略水印、广告和扫码说明。
-                        最后单独一行写：%s
 
                         报告文本：
                         %s
-                        """.formatted(DISCLAIMER, reportText))
+                        """.formatted(reportText))
         ));
         JsonNode root = post(body);
         return root.path("choices").path(0).path("message").path("content").asText("");
+    }
+
+    private Map<String, Object> parse(String raw) {
+        Map<String, Object> reading = new LinkedHashMap<>();
+        String body = unwrap(raw);
+        try {
+            JsonNode node = json.readTree(body);
+            if (node.isObject() && (node.has("summary") || node.has("flags") || node.has("explain"))) {
+                reading.put("structured", true);
+                reading.put("summary", clean(node.path("summary").asText("")));
+                reading.put("flags", flags(node.path("flags")));
+                reading.put("explain", clean(node.path("explain").asText("")));
+                reading.put("advice", clean(node.path("advice").asText("")));
+                return reading;
+            }
+        } catch (Exception exception) {
+            log.warn("Report reading was not JSON");
+        }
+        reading.put("structured", false);
+        reading.put("summary", "");
+        reading.put("flags", List.of());
+        reading.put("explain", clean(raw));
+        reading.put("advice", "");
+        return reading;
+    }
+
+    private List<Map<String, String>> flags(JsonNode array) {
+        List<Map<String, String>> list = new ArrayList<>();
+        if (!array.isArray()) {
+            return list;
+        }
+        for (JsonNode item : array) {
+            String name = clean(item.path("name").asText(""));
+            if (name.isBlank()) {
+                continue;
+            }
+            Map<String, String> flag = new LinkedHashMap<>();
+            flag.put("name", name);
+            flag.put("value", clean(item.path("value").asText("")));
+            flag.put("unit", clean(item.path("unit").asText("")));
+            flag.put("range", clean(item.path("range").asText("")));
+            flag.put("level", level(clean(item.path("level").asText(""))));
+            flag.put("note", clean(item.path("note").asText("")));
+            list.add(flag);
+            if (list.size() == 8) {
+                break;
+            }
+        }
+        return list;
+    }
+
+    private static String unwrap(String raw) {
+        String text = raw == null ? "" : raw.trim();
+        text = text.replaceAll("(?s)^```(?:json)?\\s*", "").replaceAll("\\s*```$", "").trim();
+        int start = text.indexOf('{');
+        int end = text.lastIndexOf('}');
+        if (start >= 0 && end > start) {
+            return text.substring(start, end + 1);
+        }
+        return text;
+    }
+
+    private static String clean(String raw) {
+        String text = raw == null ? "" : raw;
+        text = text.replaceAll("\\*+", "");
+        text = text.replaceAll("(?m)^#+\\s*", "");
+        text = text.replace("内容仅科普参考，不能替代医生专业诊断。", "");
+        return text.trim();
+    }
+
+    private static String level(String raw) {
+        if (raw.contains("低")) {
+            return "偏低";
+        }
+        if (raw.isBlank() || raw.contains("留意") || raw.contains("注意")) {
+            return "需留意";
+        }
+        return "偏高";
     }
 
     private JsonNode post(Map<String, Object> body) {

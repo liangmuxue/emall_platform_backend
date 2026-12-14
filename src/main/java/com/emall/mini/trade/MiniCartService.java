@@ -25,7 +25,9 @@ public class MiniCartService {
     public Map<String, Object> cart(long memberId) {
         List<Map<String, Object>> items = jdbc.query("""
                 SELECT i.id, i.quantity, i.selected, k.id sku_id, s.id spu_id, s.product_name, s.subtitle,
-                       k.sale_price, k.market_price, k.member_price, IFNULL(st.available_qty, 0) stock
+                       s.sales_status, k.status sku_status, k.sale_price, k.market_price, k.member_price,
+                       IFNULL(st.available_qty, 0) stock,
+                       (SELECT COUNT(*) FROM product_sku child WHERE child.parent_sku_id = k.id) child_count
                 FROM shopping_cart_item i
                 JOIN shopping_cart c ON c.id = i.cart_id
                 JOIN product_sku k ON k.id = i.sku_id
@@ -50,6 +52,10 @@ public class MiniCartService {
             item.put("quantity", rs.getInt("quantity"));
             item.put("selected", rs.getInt("selected") == 1);
             item.put("stock", rs.getInt("stock"));
+            item.put("onSale", "ON_SALE".equals(rs.getString("sales_status"))
+                    && "ENABLED".equals(rs.getString("sku_status"))
+                    && sale != null
+                    && rs.getInt("child_count") == 0);
             return item;
         }, memberId);
         if (!items.isEmpty()) {
@@ -66,8 +72,12 @@ public class MiniCartService {
         int pieceCount = 0;
         for (Map<String, Object> item : items) {
             int quantity = ((Number) item.get("quantity")).intValue();
+            int stock = ((Number) item.get("stock")).intValue();
             pieceCount += quantity;
-            if (Boolean.TRUE.equals(item.get("selected"))) {
+            if (Boolean.TRUE.equals(item.get("selected"))
+                    && Boolean.TRUE.equals(item.get("onSale"))
+                    && quantity <= stock
+                    && item.get("price") != null) {
                 total = total.add(((BigDecimal) item.get("price")).multiply(BigDecimal.valueOf(quantity)));
                 count += quantity;
             }

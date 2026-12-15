@@ -31,6 +31,7 @@ public class MiniTradeController {
     private final MiniPointsService points;
     private final MarketingService marketing;
     private final OrderPaymentService payments;
+    private final UnpaidOrderCloser unpaidOrders;
     private final AfterSaleService afterSale;
     private final JdbcTemplate jdbc;
 
@@ -40,6 +41,7 @@ public class MiniTradeController {
             MiniPointsService points,
             MarketingService marketing,
             OrderPaymentService payments,
+            UnpaidOrderCloser unpaidOrders,
             AfterSaleService afterSale,
             JdbcTemplate jdbc
     ) {
@@ -48,6 +50,7 @@ public class MiniTradeController {
         this.points = points;
         this.marketing = marketing;
         this.payments = payments;
+        this.unpaidOrders = unpaidOrders;
         this.afterSale = afterSale;
         this.jdbc = jdbc;
     }
@@ -81,9 +84,11 @@ public class MiniTradeController {
 
     @GetMapping("/api/c/orders")
     public ApiResponse<List<Map<String, Object>>> orders() {
+        unpaidOrders.closeExpired();
         afterSale.syncMemberRefunds(MemberContext.id());
-        return ApiResponse.ok(jdbc.query("""
+        List<Map<String, Object>> orders = jdbc.query("""
                 SELECT o.id, o.order_no, o.order_status, o.payable_amount, o.fulfillment_mode, o.pickup_code, o.created_at,
+                       TIMESTAMPDIFF(SECOND, NOW(), DATE_ADD(o.created_at, INTERVAL 15 MINUTE)) pay_left_seconds,
                        (SELECT product_name_snapshot FROM sales_order_item WHERE order_id = o.id ORDER BY id LIMIT 1) product_name,
                        (SELECT SUM(quantity) FROM sales_order_item WHERE order_id = o.id) quantity,
                        (SELECT COALESCE(SUM(quantity - refund_qty), 0) FROM sales_order_item WHERE order_id = o.id) left_qty,
@@ -120,13 +125,20 @@ public class MiniTradeController {
             item.put("quantity", rs.getInt("quantity"));
             item.put("fulfillmentMode", rs.getString("fulfillment_mode"));
             item.put("pickupCode", rs.getString("pickup_code") == null ? "" : rs.getString("pickup_code"));
-            item.put("createdAt", String.valueOf(rs.getTimestamp("created_at")).substring(0, 16));
+            java.sql.Timestamp createdAt = rs.getTimestamp("created_at");
+            String created = String.valueOf(createdAt);
+            item.put("createdAt", created.length() >= 19 ? created.substring(0, 19) : created);
+            if ("PENDING_PAY".equals(status)) {
+                item.put("payLeftSeconds", rs.getInt("pay_left_seconds"));
+            }
             item.put("canReview", rs.getInt("can_review") == 1);
             item.put("canRefund", refundable && openAfterSale == 0 && leftQty > 0);
             item.put("afterSaleOpen", openAfterSale > 0);
             item.put("afterSaleHint", afterSaleHint(afterStatus, afterType));
             return item;
-        }, MemberContext.id()));
+        }, MemberContext.id());
+        attachGoods(orders);
+        return ApiResponse.ok(orders);
     }
 
     @GetMapping("/api/c/orders/{id}")
@@ -153,6 +165,39 @@ public class MiniTradeController {
         Map<String, Object> order = found.get(0);
         order.put("goods", orderGoods(id));
         return ApiResponse.ok(order);
+    }
+
+    @PostMapping("/api/c/orders/{id}/cancel")
+    @Transactional
+    public ApiResponse<Map<String, Object>> cancel(@PathVariable long id) {
+        long memberId = MemberContext.id();
+        List<String> found = jdbc.query(
+                "SELECT order_status FROM sales_order WHERE id = ? AND member_id = ? FOR UPDATE",
+                (rs, row) -> rs.getString("order_status"),
+                id,
+                memberId
+        );
+        if (found.isEmpty()) {
+            throw new ApiException(404, "订单不存在");
+        }
+        if (!"PENDING_PAY".equals(found.get(0))) {
+            throw new ApiException(400, "只有待付款的订单可以取消");
+        }
+        int updated = jdbc.update("""
+                UPDATE sales_order
+                SET order_status = 'CANCELLED', cancelled_at = NOW()
+                WHERE id = ? AND member_id = ? AND order_status = 'PENDING_PAY'
+                """, id, memberId);
+        if (updated == 0) {
+            throw new ApiException(400, "只有待付款的订单可以取消");
+        }
+        marketing.release(id);
+        jdbc.update("""
+                INSERT INTO order_status_log
+                (order_id, from_status, to_status, action, remark, operator_type, member_operator_id)
+                VALUES (?, 'PENDING_PAY', 'CANCELLED', 'CANCEL', '会员取消订单', 'MEMBER', ?)
+                """, id, memberId);
+        return ApiResponse.ok(Map.of("id", id, "status", "CANCELLED", "statusName", "已关闭"));
     }
 
     @PostMapping("/api/c/orders/{id}/refund")
@@ -387,6 +432,7 @@ public class MiniTradeController {
 
     @PostMapping("/api/c/orders/{id}/pay")
     public ApiResponse<Map<String, Object>> pay(@PathVariable long id) {
+        unpaidOrders.closeExpired();
         return ApiResponse.ok(payments.prepay(MemberContext.id(), id));
     }
 
@@ -417,7 +463,8 @@ public class MiniTradeController {
         if (!"EXPRESS".equals(order.get("mode"))) {
             throw new ApiException(400, "自提订单请到自提点核销");
         }
-        if (!"WAIT_RECEIVE".equals(order.get("status"))) {
+        String status = String.valueOf(order.get("status"));
+        if (!"WAIT_RECEIVE".equals(status) && !"SHIPPING".equals(status)) {
             throw new ApiException(400, "当前订单还不能确认收货");
         }
         jdbc.update("""
@@ -427,8 +474,8 @@ public class MiniTradeController {
         jdbc.update("""
                 INSERT INTO order_status_log
                 (order_id, from_status, to_status, action, remark, operator_type, member_operator_id)
-                VALUES (?, 'WAIT_RECEIVE', 'COMPLETED', 'RECEIVE', '会员确认收货', 'MEMBER', ?)
-                """, id, memberId);
+                VALUES (?, ?, 'COMPLETED', 'RECEIVE', '会员确认收货', 'MEMBER', ?)
+                """, id, status, memberId);
         return ApiResponse.ok(Map.of("id", id, "status", "COMPLETED", "statusName", "已完成"));
     }
 
@@ -502,6 +549,48 @@ public class MiniTradeController {
 
     private static String json(Object value) {
         return String.valueOf(value == null ? "" : value).replace("\\", "\\\\").replace("\"", "\\\"");
+    }
+
+    private void attachGoods(List<Map<String, Object>> orders) {
+        if (orders.isEmpty()) {
+            return;
+        }
+        Map<Long, List<Map<String, Object>>> grouped = new LinkedHashMap<>();
+        for (Map<String, Object> order : orders) {
+            List<Map<String, Object>> goods = new ArrayList<>();
+            order.put("goods", goods);
+            grouped.put((Long) order.get("id"), goods);
+        }
+        StringBuilder sql = new StringBuilder("""
+                SELECT i.order_id, i.spu_id, i.sku_id, i.product_name_snapshot, i.quantity, i.item_amount,
+                       COALESCE(
+                         NULLIF(i.image_url_snapshot, ''),
+                         NULLIF(k.main_image_url, ''),
+                         (SELECT f.file_url FROM file_asset f
+                           WHERE f.biz_type = 'PRODUCT' AND f.biz_id = i.spu_id
+                           ORDER BY f.sort_no, f.id LIMIT 1),
+                         '') image_url
+                FROM sales_order_item i
+                LEFT JOIN product_sku k ON k.id = i.sku_id
+                WHERE i.order_id IN (
+                """);
+        sql.append("?,".repeat(grouped.size()));
+        sql.setLength(sql.length() - 1);
+        sql.append(") ORDER BY i.id");
+        jdbc.query(sql.toString(), rs -> {
+            List<Map<String, Object>> goods = grouped.get(rs.getLong("order_id"));
+            if (goods == null) {
+                return;
+            }
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("spuId", rs.getLong("spu_id"));
+            item.put("skuId", rs.getLong("sku_id"));
+            item.put("name", rs.getString("product_name_snapshot"));
+            item.put("imageUrl", rs.getString("image_url") == null ? "" : rs.getString("image_url"));
+            item.put("quantity", rs.getInt("quantity"));
+            item.put("amount", rs.getBigDecimal("item_amount"));
+            goods.add(item);
+        }, grouped.keySet().toArray());
     }
 
     private List<Map<String, Object>> orderGoods(long orderId) {

@@ -27,12 +27,15 @@ public class OrderPaymentService {
     public Map<String, Object> prepay(long memberId, long orderId) {
         Map<String, Object> order = lock(orderId, memberId);
         if (!"PENDING_PAY".equals(order.get("status"))) {
+            if ("CANCELLED".equals(order.get("status"))) {
+                throw new ApiException(400, "订单已关闭");
+            }
             throw new ApiException(400, "这笔订单不用再支付");
         }
         BigDecimal payable = (BigDecimal) order.get("amount");
         int fen = fen(payable);
         if (fen <= 0) {
-            settle(orderId, memberId, payable, "");
+            settle(orderId, memberId, payable, "", "PENDING_PAY");
             Map<String, Object> done = new LinkedHashMap<>();
             done.put("paid", true);
             done.put("id", orderId);
@@ -73,13 +76,18 @@ public class OrderPaymentService {
             if ("PAID".equals(order.get("payment"))) {
                 return Map.of("id", orderId, "status", "WAIT_SHIP", "statusName", "待发货");
             }
+            if ("CANCELLED".equals(order.get("status"))
+                    && "SUCCESS".equals(wechat.tradeState(String.valueOf(order.get("orderNo"))))) {
+                settle(orderId, memberId, (BigDecimal) order.get("amount"), "", "CANCELLED");
+                return Map.of("id", orderId, "status", "WAIT_SHIP", "statusName", "待发货");
+            }
             throw new ApiException(400, "这笔订单不用再支付");
         }
         String state = wechat.tradeState(String.valueOf(order.get("orderNo")));
         if (!"SUCCESS".equals(state)) {
             throw new ApiException(400, "支付尚未完成");
         }
-        settle(orderId, memberId, (BigDecimal) order.get("amount"), "");
+        settle(orderId, memberId, (BigDecimal) order.get("amount"), "", "PENDING_PAY");
         return Map.of("id", orderId, "status", "WAIT_SHIP", "statusName", "待发货");
     }
 
@@ -106,14 +114,15 @@ public class OrderPaymentService {
             throw new ApiException(404, "订单不存在");
         }
         Map<String, Object> order = found.get(0);
-        if (!"PENDING_PAY".equals(order.get("status"))) {
+        String status = String.valueOf(order.get("status"));
+        if (!"PENDING_PAY".equals(status) && !"CANCELLED".equals(status)) {
             return;
         }
         if (fen( (BigDecimal) order.get("amount")) != fen) {
             throw new ApiException(400, "支付金额和订单不一致");
         }
         settle(((Number) order.get("id")).longValue(), ((Number) order.get("memberId")).longValue(),
-                (BigDecimal) order.get("amount"), transactionId);
+                (BigDecimal) order.get("amount"), transactionId, status);
     }
 
     private Map<String, Object> lock(long orderId, long memberId) {
@@ -134,7 +143,7 @@ public class OrderPaymentService {
         return found.get(0);
     }
 
-    private void settle(long orderId, long memberId, BigDecimal amount, String transactionId) {
+    private void settle(long orderId, long memberId, BigDecimal amount, String transactionId, String fromStatus) {
         List<Map<String, Object>> lines = jdbc.query(
                 "SELECT sku_id, spu_id, quantity FROM sales_order_item WHERE order_id = ?",
                 (rs, row) -> Map.of(
@@ -162,9 +171,10 @@ public class OrderPaymentService {
         }
         jdbc.update("""
                 UPDATE sales_order
-                SET order_status = 'WAIT_SHIP', payment_status = 'PAID', paid_amount = payable_amount, paid_at = NOW()
-                WHERE id = ? AND order_status = 'PENDING_PAY'
-                """, orderId);
+                SET order_status = 'WAIT_SHIP', payment_status = 'PAID', paid_amount = payable_amount, paid_at = NOW(),
+                    cancelled_at = NULL
+                WHERE id = ? AND order_status = ?
+                """, orderId, fromStatus);
         String paymentNo = transactionId == null || transactionId.isBlank()
                 ? "PAY" + System.currentTimeMillis()
                 : transactionId;
@@ -176,8 +186,8 @@ public class OrderPaymentService {
         jdbc.update("""
                 INSERT INTO order_status_log
                 (order_id, from_status, to_status, action, remark, operator_type, member_operator_id)
-                VALUES (?, 'PENDING_PAY', 'WAIT_SHIP', 'PAY', '微信支付成功', 'MEMBER', ?)
-                """, orderId, memberId);
+                VALUES (?, ?, 'WAIT_SHIP', 'PAY', '微信支付成功', 'MEMBER', ?)
+                """, orderId, fromStatus, memberId);
     }
 
     private static int fen(BigDecimal amount) {

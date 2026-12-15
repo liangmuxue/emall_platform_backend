@@ -129,6 +129,32 @@ public class MiniTradeController {
         }, MemberContext.id()));
     }
 
+    @GetMapping("/api/c/orders/{id}")
+    public ApiResponse<Map<String, Object>> order(@PathVariable long id) {
+        List<Map<String, Object>> found = jdbc.query("""
+                SELECT id, order_no, order_status, payable_amount, created_at
+                FROM sales_order
+                WHERE id = ? AND member_id = ?
+                """, (rs, row) -> {
+            Map<String, Object> order = new LinkedHashMap<>();
+            order.put("id", rs.getLong("id"));
+            order.put("orderNo", rs.getString("order_no"));
+            String status = rs.getString("order_status");
+            order.put("status", status);
+            order.put("statusName", statusName(status));
+            order.put("amount", rs.getBigDecimal("payable_amount"));
+            String created = String.valueOf(rs.getTimestamp("created_at"));
+            order.put("createdAt", created.length() >= 19 ? created.substring(0, 19) : created);
+            return order;
+        }, id, MemberContext.id());
+        if (found.isEmpty()) {
+            throw new ApiException(404, "订单不存在");
+        }
+        Map<String, Object> order = found.get(0);
+        order.put("goods", orderGoods(id));
+        return ApiResponse.ok(order);
+    }
+
     @PostMapping("/api/c/orders/{id}/refund")
     public ApiResponse<Map<String, Object>> refund(@PathVariable long id) {
         return ApiResponse.ok(afterSale.apply(MemberContext.id(), id));
@@ -476,6 +502,32 @@ public class MiniTradeController {
 
     private static String json(Object value) {
         return String.valueOf(value == null ? "" : value).replace("\\", "\\\\").replace("\"", "\\\"");
+    }
+
+    private List<Map<String, Object>> orderGoods(long orderId) {
+        return jdbc.query("""
+                SELECT i.spu_id, i.sku_id, i.product_name_snapshot, i.quantity, i.item_amount,
+                       COALESCE(
+                         NULLIF(i.image_url_snapshot, ''),
+                         NULLIF(k.main_image_url, ''),
+                         (SELECT f.file_url FROM file_asset f
+                           WHERE f.biz_type = 'PRODUCT' AND f.biz_id = i.spu_id
+                           ORDER BY f.sort_no, f.id LIMIT 1),
+                         '') image_url
+                FROM sales_order_item i
+                LEFT JOIN product_sku k ON k.id = i.sku_id
+                WHERE i.order_id = ?
+                ORDER BY i.id
+                """, (rs, row) -> {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("spuId", rs.getLong("spu_id"));
+            item.put("skuId", rs.getLong("sku_id"));
+            item.put("name", rs.getString("product_name_snapshot"));
+            item.put("imageUrl", rs.getString("image_url") == null ? "" : rs.getString("image_url"));
+            item.put("quantity", rs.getInt("quantity"));
+            item.put("amount", rs.getBigDecimal("item_amount"));
+            return item;
+        }, orderId);
     }
 
     private static String afterSaleHint(String status, String type) {

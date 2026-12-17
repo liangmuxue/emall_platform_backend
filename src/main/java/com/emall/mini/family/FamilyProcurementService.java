@@ -133,11 +133,12 @@ public class FamilyProcurementService {
         List<Map<String, Object>> outgoing = new ArrayList<>();
         jdbc.query("""
                 SELECT p.id, p.status, p.created_at, p.requester_member_id, p.payer_member_id,
-                       req.nickname requester_name, pay.nickname payer_name,
+                       req.nickname requester_name, pay.nickname payer_name, o.payable_amount,
                        (SELECT COALESCE(SUM(i.quantity), 0) FROM family_procurement_item i WHERE i.procurement_id = p.id) pieces
                 FROM family_procurement p
                 JOIN member_account req ON req.id = p.requester_member_id
                 JOIN member_account pay ON pay.id = p.payer_member_id
+                LEFT JOIN sales_order o ON o.id = p.order_id
                 WHERE p.requester_member_id = ? OR p.payer_member_id = ?
                 ORDER BY p.id DESC
                 LIMIT 40
@@ -150,17 +151,86 @@ public class FamilyProcurementService {
             item.put("statusName", statusName(rs.getString("status")));
             item.put("pieceCount", rs.getInt("pieces"));
             item.put("otherName", nameOf(mine ? rs.getString("payer_name") : rs.getString("requester_name")));
-            item.put("createdText", clock(rs.getTimestamp("created_at")));
+            Timestamp createdAt = rs.getTimestamp("created_at");
+            String created = createdAt == null ? "" : String.valueOf(createdAt);
+            item.put("createdAt", created.length() >= 19 ? created.substring(0, 19) : created);
+            item.put("createdText", clock(createdAt));
+            BigDecimal paid = rs.getBigDecimal("payable_amount");
+            if (paid != null) {
+                item.put("amount", paid);
+            }
             if (mine) {
                 outgoing.add(item);
             } else {
                 incoming.add(item);
             }
         }, memberId, memberId);
+        attachCards(incoming, outgoing);
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("incoming", incoming);
         data.put("outgoing", outgoing);
         return data;
+    }
+
+    private void attachCards(List<Map<String, Object>> incoming, List<Map<String, Object>> outgoing) {
+        List<Map<String, Object>> cards = new ArrayList<>();
+        cards.addAll(incoming);
+        cards.addAll(outgoing);
+        Map<Long, List<Map<String, Object>>> grouped = new LinkedHashMap<>();
+        Map<Long, BigDecimal> totals = new LinkedHashMap<>();
+        for (Map<String, Object> card : cards) {
+            long id = ((Number) card.get("id")).longValue();
+            grouped.put(id, new ArrayList<>());
+            totals.put(id, BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP));
+        }
+        if (!cards.isEmpty()) {
+            String marks = "?,".repeat(cards.size());
+            marks = marks.substring(0, marks.length() - 1);
+            List<Map<String, Object>> lines = jdbc.query("""
+                    SELECT i.procurement_id, i.sku_id, i.quantity, k.spu_id, k.sale_price, k.member_price, s.product_name
+                    FROM family_procurement_item i
+                    JOIN product_sku k ON k.id = i.sku_id
+                    JOIN product_spu s ON s.id = k.spu_id
+                    WHERE i.procurement_id IN (%s)
+                    ORDER BY i.id
+                    """.formatted(marks), (rs, index) -> {
+                BigDecimal sale = rs.getBigDecimal("sale_price");
+                BigDecimal member = rs.getBigDecimal("member_price");
+                BigDecimal price = member != null && sale != null && member.signum() > 0 && member.compareTo(sale) <= 0
+                        ? member
+                        : sale;
+                Map<String, Object> line = new LinkedHashMap<>();
+                line.put("procurementId", rs.getLong("procurement_id"));
+                line.put("skuId", rs.getLong("sku_id"));
+                line.put("spuId", rs.getLong("spu_id"));
+                line.put("name", rs.getString("product_name"));
+                line.put("quantity", rs.getInt("quantity"));
+                line.put("price", price == null ? BigDecimal.ZERO : price);
+                return line;
+            }, grouped.keySet().toArray());
+            List<Long> spuIds = lines.stream().map(line -> ((Number) line.get("spuId")).longValue()).distinct().toList();
+            Map<Long, String> covers = catalog.coversForSpus(spuIds);
+            for (Map<String, Object> line : lines) {
+                long id = ((Number) line.get("procurementId")).longValue();
+                int quantity = ((Number) line.get("quantity")).intValue();
+                BigDecimal price = (BigDecimal) line.get("price");
+                totals.put(id, totals.get(id).add(price.multiply(BigDecimal.valueOf(quantity))));
+                String cover = covers.get(((Number) line.get("spuId")).longValue());
+                Map<String, Object> goods = new LinkedHashMap<>();
+                goods.put("skuId", line.get("skuId"));
+                goods.put("name", line.get("name"));
+                goods.put("imageUrl", cover == null ? "" : cover);
+                goods.put("quantity", quantity);
+                grouped.get(id).add(goods);
+            }
+        }
+        for (Map<String, Object> card : cards) {
+            long id = ((Number) card.get("id")).longValue();
+            card.put("goods", grouped.get(id));
+            if (!card.containsKey("amount")) {
+                card.put("amount", totals.get(id).setScale(2, RoundingMode.HALF_UP));
+            }
+        }
     }
 
     public Map<String, Object> detail(long memberId, long id) {

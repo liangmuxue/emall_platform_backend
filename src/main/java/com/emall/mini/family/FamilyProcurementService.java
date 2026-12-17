@@ -304,6 +304,111 @@ public class FamilyProcurementService {
         return Map.of("id", orderId, "orderNo", orderNo, "amount", quote.payableAmount());
     }
 
+    @Transactional
+    public Map<String, Object> cancel(long memberId, long id) {
+        Row row = lock(id);
+        if (row.requesterId() != memberId) {
+            throw new ApiException(404, "代购不存在");
+        }
+        if (!"PENDING".equals(row.status())) {
+            throw new ApiException(400, "代购已结束");
+        }
+        if (row.orderId() != null) {
+            List<String> statuses = jdbc.query(
+                    "SELECT order_status FROM sales_order WHERE id = ? FOR UPDATE",
+                    (rs, index) -> rs.getString("order_status"),
+                    row.orderId()
+            );
+            if (!statuses.isEmpty()) {
+                String orderStatus = statuses.get(0);
+                if ("PENDING_PAY".equals(orderStatus)) {
+                    jdbc.update("""
+                            UPDATE sales_order
+                            SET order_status = 'CANCELLED', cancelled_at = NOW()
+                            WHERE id = ? AND order_status = 'PENDING_PAY'
+                            """, row.orderId());
+                    marketing.release(row.orderId());
+                    jdbc.update("""
+                            INSERT INTO order_status_log
+                            (order_id, from_status, to_status, action, remark, operator_type, member_operator_id)
+                            VALUES (?, 'PENDING_PAY', 'CANCELLED', 'CANCEL', '发起人取消代付', 'MEMBER', ?)
+                            """, row.orderId(), memberId);
+                } else if (!"CANCELLED".equals(orderStatus)) {
+                    throw new ApiException(400, "对方已付款");
+                }
+            }
+        }
+        int updated = jdbc.update(
+                "UPDATE family_procurement SET status = 'CANCELLED' WHERE id = ? AND status = 'PENDING'",
+                id
+        );
+        if (updated == 0) {
+            throw new ApiException(400, "代购已结束");
+        }
+        restore(memberId, id);
+        return Map.of("id", id, "status", "CANCELLED");
+    }
+
+    private void restore(long memberId, long procurementId) {
+        List<long[]> lines = jdbc.query("""
+                SELECT i.sku_id, i.quantity, s.shop_id
+                FROM family_procurement_item i
+                JOIN product_sku k ON k.id = i.sku_id
+                JOIN product_spu s ON s.id = k.spu_id
+                WHERE i.procurement_id = ?
+                """, (rs, index) -> new long[]{rs.getLong("sku_id"), rs.getInt("quantity"), rs.getLong("shop_id")}, procurementId);
+        for (long[] line : lines) {
+            long cartId = ensureCart(memberId, line[2]);
+            List<Long> existing = jdbc.query(
+                    "SELECT id FROM shopping_cart_item WHERE cart_id = ? AND sku_id = ?",
+                    (rs, index) -> rs.getLong("id"),
+                    cartId,
+                    line[0]
+            );
+            if (existing.isEmpty()) {
+                jdbc.update(
+                        "INSERT INTO shopping_cart_item (cart_id, sku_id, quantity, selected) VALUES (?, ?, ?, 1)",
+                        cartId,
+                        line[0],
+                        (int) line[1]
+                );
+            } else {
+                jdbc.update(
+                        "UPDATE shopping_cart_item SET quantity = quantity + ?, selected = 1 WHERE id = ?",
+                        (int) line[1],
+                        existing.get(0)
+                );
+            }
+        }
+    }
+
+    private long ensureCart(long memberId, long shopId) {
+        List<Long> found = jdbc.query(
+                "SELECT id FROM shopping_cart WHERE member_id = ? AND shop_id = ?",
+                (rs, index) -> rs.getLong("id"),
+                memberId,
+                shopId
+        );
+        if (!found.isEmpty()) {
+            return found.get(0);
+        }
+        GeneratedKeyHolder keys = new GeneratedKeyHolder();
+        jdbc.update(connection -> {
+            var statement = connection.prepareStatement(
+                    "INSERT INTO shopping_cart (member_id, shop_id) VALUES (?, ?)",
+                    new String[]{"id"}
+            );
+            statement.setLong(1, memberId);
+            statement.setLong(2, shopId);
+            return statement;
+        }, keys);
+        Number key = keys.getKey();
+        if (key == null) {
+            throw new ApiException(500, "购物车创建失败");
+        }
+        return key.longValue();
+    }
+
     private Shipment shipment(long payerId, Row row, Request body) {
         String mode = body != null && body.fulfillmentMode() != null && !body.fulfillmentMode().isBlank()
                 ? body.fulfillmentMode()
@@ -509,6 +614,7 @@ public class FamilyProcurementService {
         data.put("statusName", statusName(row.status()));
         data.put("role", payer ? "payer" : "requester");
         data.put("canPay", payer && "PENDING".equals(row.status()));
+        data.put("canCancel", !payer && "PENDING".equals(row.status()));
         data.put("otherName", payer ? row.requesterName() : row.payerName());
         data.put("remark", row.remark() == null ? "" : row.remark());
         data.put("orderId", row.orderId());

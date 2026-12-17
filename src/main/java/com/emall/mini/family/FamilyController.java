@@ -57,6 +57,11 @@ public class FamilyController {
         return ApiResponse.ok(procurement.detail(MemberContext.id(), id));
     }
 
+    @PostMapping("/api/c/family/procurements/{id}/cancel")
+    public ApiResponse<Map<String, Object>> cancelProcurement(@PathVariable long id) {
+        return ApiResponse.ok(procurement.cancel(MemberContext.id(), id));
+    }
+
     @PostMapping("/api/c/family/procurements/{id}/order")
     public ApiResponse<Map<String, Object>> orderProcurement(
             @PathVariable long id,

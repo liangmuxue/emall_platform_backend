@@ -256,7 +256,7 @@ public class FamilyProcurementService {
                     VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_PAY', 'UNPAID', ?)
                     """, new String[]{"id"});
             statement.setString(1, orderNo);
-            statement.setLong(2, payerId);
+            statement.setLong(2, row.requesterId());
             statement.setLong(3, row.requesterId());
             statement.setLong(4, quote.shopId());
             statement.setString(5, savedMode);

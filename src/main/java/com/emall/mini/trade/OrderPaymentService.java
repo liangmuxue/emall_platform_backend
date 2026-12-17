@@ -121,26 +121,56 @@ public class OrderPaymentService {
         if (fen( (BigDecimal) order.get("amount")) != fen) {
             throw new ApiException(400, "支付金额和订单不一致");
         }
-        settle(((Number) order.get("id")).longValue(), ((Number) order.get("memberId")).longValue(),
+        long paidBy = payerOf(transaction.path("payer").path("openid").asText(""));
+        if (paidBy <= 0) {
+            paidBy = ((Number) order.get("memberId")).longValue();
+        }
+        settle(((Number) order.get("id")).longValue(), paidBy,
                 (BigDecimal) order.get("amount"), transactionId, status);
+    }
+
+    private long payerOf(String openid) {
+        if (openid == null || openid.isBlank()) {
+            return 0;
+        }
+        List<Long> found = jdbc.query(
+                "SELECT id FROM member_account WHERE wechat_openid = ? LIMIT 1",
+                (rs, row) -> rs.getLong("id"),
+                openid
+        );
+        return found.isEmpty() ? 0 : found.get(0);
     }
 
     private Map<String, Object> lock(long orderId, long memberId) {
         List<Map<String, Object>> found = jdbc.query("""
-                SELECT order_no, payable_amount, order_status, payment_status
-                FROM sales_order WHERE id = ? AND member_id = ? FOR UPDATE
+                SELECT order_no, member_id, payable_amount, order_status, payment_status
+                FROM sales_order WHERE id = ? FOR UPDATE
                 """, (rs, row) -> {
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("orderNo", rs.getString("order_no"));
+            item.put("ownerId", rs.getLong("member_id"));
             item.put("amount", rs.getBigDecimal("payable_amount"));
             item.put("status", rs.getString("order_status"));
             item.put("payment", rs.getString("payment_status"));
             return item;
-        }, orderId, memberId);
-        if (found.isEmpty()) {
+        }, orderId);
+        if (found.isEmpty() || !canPay(found.get(0), orderId, memberId)) {
             throw new ApiException(404, "订单不存在");
         }
         return found.get(0);
+    }
+
+    private boolean canPay(Map<String, Object> order, long orderId, long memberId) {
+        if (((Number) order.get("ownerId")).longValue() == memberId) {
+            return true;
+        }
+        Integer count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM family_procurement WHERE order_id = ? AND payer_member_id = ?",
+                Integer.class,
+                orderId,
+                memberId
+        );
+        return count != null && count > 0;
     }
 
     private void settle(long orderId, long memberId, BigDecimal amount, String transactionId, String fromStatus) {

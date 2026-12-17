@@ -188,6 +188,11 @@ public class OrderPaymentService {
                 (order_id, from_status, to_status, action, remark, operator_type, member_operator_id)
                 VALUES (?, ?, 'WAIT_SHIP', 'PAY', '微信支付成功', 'MEMBER', ?)
                 """, orderId, fromStatus, memberId);
+        jdbc.update("""
+                UPDATE family_procurement
+                SET status = 'ORDERED'
+                WHERE order_id = ? AND status = 'PENDING'
+                """, orderId);
     }
 
     private static int fen(BigDecimal amount) {

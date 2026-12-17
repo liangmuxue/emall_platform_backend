@@ -63,6 +63,41 @@ public class SchemaPatch implements ApplicationRunner {
                 "ALTER TABLE product_review ADD COLUMN speed_score TINYINT UNSIGNED NULL COMMENT '送货速度，1到5星' AFTER delivery_score"
         );
         addColumn(
+                "family_procurement",
+                "fulfillment_mode",
+                "ALTER TABLE family_procurement ADD COLUMN fulfillment_mode VARCHAR(20) NULL COMMENT 'EXPRESS 送货上门 / SELF_PICKUP 到店自提，空则由家人填写' AFTER note"
+        );
+        addColumn(
+                "family_procurement",
+                "pickup_point_id",
+                "ALTER TABLE family_procurement ADD COLUMN pickup_point_id BIGINT UNSIGNED NULL AFTER fulfillment_mode"
+        );
+        addColumn(
+                "family_procurement",
+                "consignee_snapshot_json",
+                "ALTER TABLE family_procurement ADD COLUMN consignee_snapshot_json JSON NULL COMMENT '发起人已填的收货信息，家人可以改' AFTER pickup_point_id"
+        );
+        addColumn(
+                "family_procurement",
+                "remark",
+                "ALTER TABLE family_procurement ADD COLUMN remark VARCHAR(500) NULL AFTER consignee_snapshot_json"
+        );
+        addColumn(
+                "sales_order",
+                "recipient_member_id",
+                "ALTER TABLE sales_order ADD COLUMN recipient_member_id BIGINT UNSIGNED NULL COMMENT '代购时的收货会员' AFTER member_id"
+        );
+        addColumn(
+                "sales_order",
+                "proxy_order",
+                "ALTER TABLE sales_order ADD COLUMN proxy_order TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 表示家人代购' AFTER recipient_member_id"
+        );
+        addColumn(
+                "family_invitation",
+                "expires_at",
+                "ALTER TABLE family_invitation ADD COLUMN expires_at DATETIME NULL COMMENT '超过这个时间未接受则失效' AFTER accepted_at"
+        );
+        addColumn(
                 "product_review",
                 "anonymous",
                 "ALTER TABLE product_review ADD COLUMN anonymous TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 表示匿名，商品页不显示昵称' AFTER speed_score"

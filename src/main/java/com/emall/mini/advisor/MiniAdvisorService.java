@@ -84,7 +84,7 @@ public class MiniAdvisorService {
         this.qdrant = client(qdrantUrl, 20);
         this.ollama = client(ollamaUrl, 60);
         this.deepseek = client("https://api.deepseek.com", 60);
-        this.siliconflow = client(siliconflowBaseUrl, 60);
+        this.siliconflow = client(siliconflowBaseUrl, 90);
     }
 
     @EventListener(ApplicationReadyEvent.class)
@@ -141,7 +141,7 @@ public class MiniAdvisorService {
             try {
                 String query = profile.isBlank() ? text : text + "。" + profile.replace('\n', '，');
                 List<Double> vector = embed(clip(query, 1000));
-                snippets = search(collection, vector, 1, 0.45);
+                snippets = search(collection, vector, 4, 0.40);
                 candidates = topTwo(sellable(searchIds(productCollection, vector, 8, 0.4)));
                 if (candidates.size() < 2) {
                     candidates = topTwo(sellable(searchIds(productCollection, vector, 8, 0)));
@@ -325,27 +325,33 @@ public class MiniAdvisorService {
     ) {
         List<Map<String, Object>> messages = new ArrayList<>();
         String system = """
-                你是颐健优选的健康顾问。只提供日常饮食和作息参考，不能诊断，不能开药，不能替代医生或药师。
-                档案里没写的结论不要编。不要提药品，不要说用户正在吃某种药或保健品。
+                你是颐健优选的健康顾问，回答要专业、准确、可核对。
+                只提供日常饮食、作息和健康管理参考。不能诊断疾病，不能开药，不能给出用药剂量，不能建议停药或换药，不能替代医生或药师。
+                先直接回答用户的问题，再说明依据、适用条件和需要注意的边界。把原因、做法和例外讲完整，不要为了简短省略关键内容。
+                结论必须能从用户问题、档案、知识库片段或附件文字里核对。没有依据的病名、数值、疗效、指南条文和文献不要写。
+                档案里没写的结论不要编。没填的项目如实说明还没填，不要改判，不要写患有高血压、糖尿病、肥胖症这类诊断。
+                知识库有相关片段时，以片段为准，不要和片段矛盾。知识库没有时，只给稳妥的日常参考，并说明这是一般性建议。
+                不要提药品，不要说用户正在吃某种药或保健品。
                 推荐商品只能说成可以考虑，不能说能治疗。可以提商品名称，不要写价格。
                 只能从候选商品里挑选。健康相关时 productIds 必须正好两件，两件都写进回答。与健康无关时 productIds 为空数组。
-                用通俗口语。只返回 JSON：{"reply":"回答","productIds":[1,2]}
-                今天是%s。问日期时用这一天用一句话回答。
+                用规范、清楚的书面说明。只返回 JSON：{"reply":"回答","productIds":[1,2]}
+                今天是%s。问日期时用这一天回答。
                 """.formatted(todayText());
         if (advise) {
             system += """
 
                     第一句必须是：本内容仅健康科普参考，不能替代医院诊断和医生处方。
-                    【身体情况】两句，只用档案里写好的结论，不要改判，没填的说还没填。禁止写患有高血压、糖尿病、肥胖症。
-                    【饮食习惯建议】两到三句。【生活作息&生活方式建议】两到三句。
-                    商品正好两件，写进上面两段，不要单独成段。
+                    按【身体情况】【饮食建议】【作息与生活方式】分段写完整。
+                    【身体情况】只用档案里写好的结论，不要改判，没填的说还没填。禁止写患有高血压、糖尿病、肥胖症。
+                    每一段都写清依据、具体做法和需要留意的情况。
+                    商品正好两件，写进饮食或作息建议里，不要单独成段。
                     """;
         } else {
             system += """
 
-                    先回答用户这句话。只有在问饮食、睡眠、作息、烟酒、血压、血糖或日常保养时，才用档案结论和知识库片段，不要复述整份档案。
+                    先回答用户这句话。问饮食、睡眠、作息、烟酒、血压、血糖或日常保养时，结合档案结论和知识库片段，不要复述整份档案。
                     这类问题 productIds 必须正好两件，两件都说成可以考虑。与健康无关时 productIds 必须是空数组，不要写免责声明。
-                    回答用四五句把这件事说清楚，大约是一两句的两倍，不要写成长文。
+                    健康相关的回答要写清判断依据、可执行的日常做法，以及什么情况下应该就医或咨询医生、药师。
                     """;
         }
         boolean attachment = message != null && message.contains("附件里看到的内容");
@@ -354,7 +360,7 @@ public class MiniAdvisorService {
 
                     这条消息带了用户上传的图片或报告，看得见的文字在「附件里看到的内容」。
                     这一条不受「不要提药品」限制：文字里有药品、保健品或食物名称时，第一句就写出名称和规格，不要说看不清，也不要说无法确认具体是什么药。
-                    接着用三四句说明它一般是做什么用的、常见要注意什么，整段大约是只报名称的两倍。
+                    接着说明它一般用于什么、常见注意事项、哪些情况需要问医生或药师。依据只用来自附件和知识库的内容。
                     名称只能用附件里写明的，没有出现的药名不要编。不要建议剂量、停药或换药。
                     """;
         }
@@ -366,7 +372,7 @@ public class MiniAdvisorService {
         body.put("messages", messages);
         body.put("response_format", Map.of("type", "json_object"));
         body.put("enable_thinking", false);
-        body.put("max_tokens", advise ? 700 : (attachment ? 1000 : 500));
+        body.put("max_tokens", 2400);
         JsonNode root = siliconflowPost("/chat/completions", body);
         String content = messageText(root);
         if (content.isBlank()) {
@@ -375,13 +381,14 @@ public class MiniAdvisorService {
                     clip(root.path("choices").path(0).path("message").toString(), 240));
             List<Map<String, Object>> retry = new ArrayList<>();
             retry.add(Map.of("role", "system", "content", """
-                    你是健康顾问。只谈日常怎么吃、怎么安排作息，不能诊断，不能说能治疗疾病。
+                    你是健康顾问。回答要专业、准确、可核对。只谈日常怎么吃、怎么安排作息，不能诊断，不能说能治疗疾病，不能给出用药剂量，不能建议停药或换药。
+                    先回答问题，再写清依据、做法和需要注意的边界。没有依据的结论不要写。
                     从候选商品里选两件，写进回答，说成可以考虑，编号放进 productIds。不要写价格。
                     只返回 JSON：{"reply":"回答","productIds":[1,2]}
                     """));
             retry.add(Map.of("role", "user", "content", userContent(message, snippets, profile, candidates, true)));
             body.put("messages", retry);
-            body.put("max_tokens", 500);
+            body.put("max_tokens", 2400);
             root = siliconflowPost("/chat/completions", body);
             content = messageText(root);
         }
@@ -492,7 +499,7 @@ public class MiniAdvisorService {
             boolean includeContext
     ) {
         StringBuilder content = new StringBuilder();
-        int limit = message != null && message.contains("附件里看到的内容") ? 2200 : 400;
+        int limit = message != null && message.contains("附件里看到的内容") ? 2200 : 1200;
         content.append("问题：").append(clip(message, limit));
         if (!includeContext) {
             return content.toString();
@@ -515,7 +522,7 @@ public class MiniAdvisorService {
             for (Map<String, Object> product : candidates.values()) {
                 content.append("\n- 编号 ").append(product.get("id"))
                         .append("：").append(product.get("name"));
-                String note = clip(String.valueOf(product.get("note")), 40);
+                String note = clip(String.valueOf(product.get("note")), 120);
                 if (!note.isBlank() && !"null".equals(note)) {
                     content.append("，").append(note);
                 }
@@ -529,14 +536,14 @@ public class MiniAdvisorService {
         if (history == null || history.isEmpty()) {
             return messages;
         }
-        int start = Math.max(0, history.size() - 4);
+        int start = Math.max(0, history.size() - 8);
         for (int i = start; i < history.size(); i++) {
             Map<String, String> turn = history.get(i);
             if (turn == null) {
                 continue;
             }
             boolean assistant = "assistant".equals(turn.get("role"));
-            String text = clip(turn.get("text"), assistant ? 100 : 200);
+            String text = clip(turn.get("text"), assistant ? 800 : 400);
             if (text.isBlank() || text.startsWith("正在")) {
                 continue;
             }

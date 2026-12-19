@@ -103,6 +103,22 @@ public class SchemaPatch implements ApplicationRunner {
                 "ALTER TABLE product_review ADD COLUMN anonymous TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 表示匿名，商品页不显示昵称' AFTER speed_score"
         );
         reviewReplies();
+        shareOfferTables();
+        addColumn(
+                "sales_order_item",
+                "sharer_member_id",
+                "ALTER TABLE sales_order_item ADD COLUMN sharer_member_id BIGINT UNSIGNED NULL COMMENT '带来这件商品成交的分享人' AFTER in_points_zone"
+        );
+        addColumn(
+                "sales_order_item",
+                "share_offer_id",
+                "ALTER TABLE sales_order_item ADD COLUMN share_offer_id BIGINT UNSIGNED NULL COMMENT '成交时使用的分享优惠' AFTER sharer_member_id"
+        );
+        addColumn(
+                "sales_order_item",
+                "share_discount_amount",
+                "ALTER TABLE sales_order_item ADD COLUMN share_discount_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00 COMMENT '该行因分享优惠少收的金额' AFTER share_offer_id"
+        );
         if (columnRequired("product_sku", "unit_name")) {
             jdbc.update(
                     "ALTER TABLE product_sku MODIFY unit_name VARCHAR(20) NULL COMMENT '可售规格的单位，分组规格为空'"
@@ -181,6 +197,61 @@ public class SchemaPatch implements ApplicationRunner {
                 """);
         jdbc.update("ALTER TABLE product_review DROP COLUMN reply_content");
         log.info("moved product_review.reply_content into review_reply");
+    }
+
+    private void shareOfferTables() {
+        if (!tableExists("product_share_offer")) {
+            jdbc.update("""
+                    CREATE TABLE product_share_offer (
+                      id BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+                      shop_id BIGINT UNSIGNED NOT NULL,
+                      spu_id BIGINT UNSIGNED NOT NULL,
+                      offer_type VARCHAR(20) NOT NULL COMMENT 'RATE折扣 / AMOUNT每件减免',
+                      offer_value DECIMAL(12,2) NOT NULL COMMENT 'RATE时为折扣，如 8.50 表示 8.5 折；AMOUNT时为每件减免金额',
+                      status VARCHAR(20) NOT NULL DEFAULT 'ENABLED',
+                      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                      UNIQUE KEY uk_share_offer_spu (spu_id),
+                      INDEX idx_share_offer_shop (shop_id, status),
+                      CONSTRAINT fk_share_offer_shop FOREIGN KEY (shop_id) REFERENCES shop(id),
+                      CONSTRAINT fk_share_offer_spu FOREIGN KEY (spu_id) REFERENCES product_spu(id)
+                    ) ENGINE=InnoDB COMMENT='商品分享优惠。被选中的人自己买、以及别人从他的分享进来买，都按这个优惠计价'
+                    """);
+            log.info("created table product_share_offer");
+        }
+        if (!tableExists("product_share_offer_member")) {
+            jdbc.update("""
+                    CREATE TABLE product_share_offer_member (
+                      offer_id BIGINT UNSIGNED NOT NULL,
+                      member_id BIGINT UNSIGNED NOT NULL,
+                      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                      PRIMARY KEY (offer_id, member_id),
+                      INDEX idx_share_offer_member (member_id),
+                      CONSTRAINT fk_share_offer_member_offer FOREIGN KEY (offer_id) REFERENCES product_share_offer(id),
+                      CONSTRAINT fk_share_offer_member_member FOREIGN KEY (member_id) REFERENCES member_account(id)
+                    ) ENGINE=InnoDB COMMENT='商品分享优惠指定的分享人'
+                    """);
+            log.info("created table product_share_offer_member");
+        }
+        if (!tableExists("member_share_offer")) {
+            jdbc.update("""
+                    CREATE TABLE member_share_offer (
+                      member_id BIGINT UNSIGNED NOT NULL,
+                      spu_id BIGINT UNSIGNED NOT NULL,
+                      sharer_member_id BIGINT UNSIGNED NOT NULL,
+                      offer_id BIGINT UNSIGNED NOT NULL,
+                      captured_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                      PRIMARY KEY (member_id, spu_id),
+                      INDEX idx_member_share_sharer (sharer_member_id, spu_id),
+                      CONSTRAINT fk_member_share_member FOREIGN KEY (member_id) REFERENCES member_account(id),
+                      CONSTRAINT fk_member_share_spu FOREIGN KEY (spu_id) REFERENCES product_spu(id),
+                      CONSTRAINT fk_member_share_sharer FOREIGN KEY (sharer_member_id) REFERENCES member_account(id),
+                      CONSTRAINT fk_member_share_offer FOREIGN KEY (offer_id) REFERENCES product_share_offer(id),
+                      CONSTRAINT chk_member_share_not_self CHECK (member_id <> sharer_member_id)
+                    ) ENGINE=InnoDB COMMENT='会员从分享进入后记下的商品优惠来源。同一商品以最后一次有效分享为准'
+                    """);
+            log.info("created table member_share_offer");
+        }
     }
 
     private boolean tableExists(String table) {

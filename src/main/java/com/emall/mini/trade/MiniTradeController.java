@@ -278,15 +278,21 @@ public class MiniTradeController {
             }
             int quantity = ((Number) item.get("quantity")).intValue();
             BigDecimal price = ((BigDecimal) sku.get("price")).setScale(2, RoundingMode.HALF_UP);
+            Long sharerId = sku.get("sharerMemberId") instanceof Number number ? number.longValue() : null;
+            Long offerId = sku.get("shareOfferId") instanceof Number number ? number.longValue() : null;
+            BigDecimal shareOff = sku.get("shareDiscount") == null
+                    ? BigDecimal.ZERO
+                    : new BigDecimal(String.valueOf(sku.get("shareDiscount"))).multiply(BigDecimal.valueOf(quantity));
             jdbc.update("""
                     INSERT INTO sales_order_item
                     (order_id, spu_id, sku_id, product_name_snapshot, spec_snapshot_json, unit_name_snapshot,
-                     sale_price, quantity, item_amount, in_points_zone)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     sale_price, quantity, item_amount, in_points_zone, sharer_member_id, share_offer_id, share_discount_amount)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, orderId, ((Number) sku.get("id")).longValue(), ((Number) sku.get("skuId")).longValue(),
                     sku.get("name"), "{\"name\":\"" + json(sku.get("skuName")) + "\"}", sku.get("unitName"),
                     price, quantity, price.multiply(BigDecimal.valueOf(quantity)),
-                    sku.get("pointsZone") == null || String.valueOf(sku.get("pointsZone")).isBlank() ? 0 : 1);
+                    sku.get("pointsZone") == null || String.valueOf(sku.get("pointsZone")).isBlank() ? 0 : 1,
+                    sharerId, offerId, shareOff.setScale(2, RoundingMode.HALF_UP));
             if (fromCart) {
                 jdbc.update("""
                         DELETE i FROM shopping_cart_item i

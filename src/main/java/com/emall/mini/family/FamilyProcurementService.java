@@ -14,6 +14,7 @@ import com.emall.api.ApiException;
 import com.emall.mini.catalog.MiniCatalogService;
 import com.emall.mini.trade.MiniCartService;
 import com.emall.trade.MarketingService;
+import com.emall.trade.ShareOfferService;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Service;
@@ -29,17 +30,20 @@ public class FamilyProcurementService {
     private final MiniCartService cart;
     private final MiniCatalogService catalog;
     private final MarketingService marketing;
+    private final ShareOfferService shareOffers;
 
     public FamilyProcurementService(
             JdbcTemplate jdbc,
             MiniCartService cart,
             MiniCatalogService catalog,
-            MarketingService marketing
+            MarketingService marketing,
+            ShareOfferService shareOffers
     ) {
         this.jdbc = jdbc;
         this.cart = cart;
         this.catalog = catalog;
         this.marketing = marketing;
+        this.shareOffers = shareOffers;
     }
 
     @Transactional
@@ -357,12 +361,13 @@ public class FamilyProcurementService {
             jdbc.update("""
                     INSERT INTO sales_order_item
                     (order_id, spu_id, sku_id, product_name_snapshot, spec_snapshot_json, unit_name_snapshot,
-                     sale_price, quantity, item_amount, in_points_zone)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     sale_price, quantity, item_amount, in_points_zone, sharer_member_id, share_offer_id, share_discount_amount)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, orderId, priced.spuId(), priced.skuId(), priced.name(),
                     "{\"name\":\"" + json(priced.spec()) + "\"}", priced.unitName(),
                     priced.price(), priced.quantity(), priced.price().multiply(BigDecimal.valueOf(priced.quantity())),
-                    priced.pointsZone() ? 1 : 0);
+                    priced.pointsZone() ? 1 : 0, priced.sharerId(), priced.offerId(),
+                    priced.shareDiscount().multiply(BigDecimal.valueOf(priced.quantity())).setScale(2, RoundingMode.HALF_UP));
         }
         jdbc.update("""
                 INSERT INTO order_status_log
@@ -598,6 +603,7 @@ public class FamilyProcurementService {
     }
 
     private Quote quote(long memberId, List<Map<String, Object>> items, boolean priceIt) {
+        shareOffers.applyAll(items, memberId > 0 ? memberId : null);
         List<Map<String, Object>> views = new ArrayList<>();
         List<Priced> priced = new ArrayList<>();
         List<MarketingService.SaleLine> lines = new ArrayList<>();
@@ -623,6 +629,11 @@ public class FamilyProcurementService {
             catalogAmount = catalogAmount.add(price.multiply(BigDecimal.valueOf(quantity)));
             pieceCount += quantity;
             String zone = item.get("pointsZone") == null ? "" : String.valueOf(item.get("pointsZone"));
+            Long sharerId = item.get("sharerMemberId") instanceof Number number ? number.longValue() : null;
+            Long offerId = item.get("shareOfferId") instanceof Number number ? number.longValue() : null;
+            BigDecimal shareDiscount = item.get("shareDiscount") == null
+                    ? BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP)
+                    : new BigDecimal(String.valueOf(item.get("shareDiscount"))).setScale(2, RoundingMode.HALF_UP);
             priced.add(new Priced(
                     ((Number) item.get("spuId")).longValue(),
                     ((Number) item.get("skuId")).longValue(),
@@ -631,7 +642,10 @@ public class FamilyProcurementService {
                     String.valueOf(item.get("unitName") == null ? "件" : item.get("unitName")),
                     price,
                     quantity,
-                    !zone.isBlank()
+                    !zone.isBlank(),
+                    sharerId,
+                    offerId,
+                    shareDiscount
             ));
             Map<String, Object> view = new LinkedHashMap<>();
             view.put("name", item.get("name"));
@@ -895,7 +909,10 @@ public class FamilyProcurementService {
             String unitName,
             BigDecimal price,
             int quantity,
-            boolean pointsZone
+            boolean pointsZone,
+            Long sharerId,
+            Long offerId,
+            BigDecimal shareDiscount
     ) {
     }
 

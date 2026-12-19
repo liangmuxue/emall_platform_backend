@@ -7,6 +7,7 @@ import java.util.Map;
 
 import com.emall.api.ApiException;
 import com.emall.mini.catalog.MiniCatalogService;
+import com.emall.trade.ShareOfferService;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -16,10 +17,12 @@ public class MiniCartService {
 
     private final JdbcTemplate jdbc;
     private final MiniCatalogService catalog;
+    private final ShareOfferService shareOffers;
 
-    public MiniCartService(JdbcTemplate jdbc, MiniCatalogService catalog) {
+    public MiniCartService(JdbcTemplate jdbc, MiniCatalogService catalog, ShareOfferService shareOffers) {
         this.jdbc = jdbc;
         this.catalog = catalog;
+        this.shareOffers = shareOffers;
     }
 
     public Map<String, Object> cart(long memberId) {
@@ -67,6 +70,7 @@ public class MiniCartService {
                 item.put("imageUrl", cover == null ? "" : cover);
             }
         }
+        shareOffers.applyAll(items, memberId);
         BigDecimal total = BigDecimal.ZERO;
         int count = 0;
         int pieceCount = 0;

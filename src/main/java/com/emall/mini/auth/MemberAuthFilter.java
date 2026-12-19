@@ -59,7 +59,8 @@ public class MemberAuthFilter extends OncePerRequestFilter {
                 || path.startsWith("/api/c/reviews")
                 || path.startsWith("/api/c/advisor/profile")
                 || path.startsWith("/api/c/reports")
-                || path.startsWith("/api/c/family");
+                || path.startsWith("/api/c/family")
+                || path.startsWith("/api/c/share-offers");
     }
 
     private static void write(HttpServletResponse response, int status, String message) throws IOException {

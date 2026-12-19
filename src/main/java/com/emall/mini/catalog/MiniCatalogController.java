@@ -48,8 +48,11 @@ public class MiniCatalogController {
     }
 
     @GetMapping("/api/c/products/{id}")
-    public ApiResponse<Map<String, Object>> product(@PathVariable long id) {
-        return ApiResponse.ok(catalog.product(id));
+    public ApiResponse<Map<String, Object>> product(
+            @PathVariable long id,
+            @RequestParam(required = false) Long inviter
+    ) {
+        return ApiResponse.ok(catalog.product(id, inviter));
     }
 
     @PostMapping("/api/c/reviews/{id}/replies")

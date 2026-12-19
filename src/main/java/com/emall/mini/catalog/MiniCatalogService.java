@@ -10,6 +10,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import com.emall.api.ApiException;
+import com.emall.mini.auth.MemberContext;
+import com.emall.trade.ShareOfferService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -23,9 +25,11 @@ public class MiniCatalogService {
     private static final Pattern SERVICE_ITEM = Pattern.compile("(?is)<li[^>]*>(.*?)</li>");
 
     private final JdbcTemplate jdbc;
+    private final ShareOfferService shareOffers;
 
-    public MiniCatalogService(JdbcTemplate jdbc) {
+    public MiniCatalogService(JdbcTemplate jdbc, ShareOfferService shareOffers) {
         this.jdbc = jdbc;
+        this.shareOffers = shareOffers;
     }
 
     public List<Map<String, Object>> categories() {
@@ -44,6 +48,7 @@ public class MiniCatalogService {
 
     public List<Map<String, Object>> products(String tab) {
         List<Map<String, Object>> all = loadOnSale();
+        shareOffers.applyAll(all, MemberContext.optional());
         if (tab == null || tab.isBlank() || "all".equals(tab)) {
             return all;
         }
@@ -51,13 +56,17 @@ public class MiniCatalogService {
     }
 
     public List<Map<String, Object>> featured() {
-        return loadOnSale().stream()
+        List<Map<String, Object>> list = loadOnSale().stream()
                 .filter(item -> truth(item, "isNew") || truth(item, "isHot"))
                 .toList();
+        shareOffers.applyAll(list, MemberContext.optional());
+        return list;
     }
 
     public List<Map<String, Object>> recommended() {
-        return loadOnSale().stream().filter(item -> truth(item, "isHomeRecommend")).toList();
+        List<Map<String, Object>> list = loadOnSale().stream().filter(item -> truth(item, "isHomeRecommend")).toList();
+        shareOffers.applyAll(list, MemberContext.optional());
+        return list;
     }
 
     public List<Map<String, Object>> hot() {
@@ -82,12 +91,17 @@ public class MiniCatalogService {
             }
         }
         if (result.isEmpty()) {
-            return loadOnSale().stream().filter(item -> truth(item, "isHot")).limit(3).toList();
+            result = loadOnSale().stream().filter(item -> truth(item, "isHot")).limit(3).toList();
         }
+        shareOffers.applyAll(result, MemberContext.optional());
         return result;
     }
 
     public Map<String, Object> product(long id) {
+        return product(id, null);
+    }
+
+    public Map<String, Object> product(long id, Long inviterId) {
         List<Map<String, Object>> found = jdbc.query("""
                 SELECT s.id, s.product_name, s.subtitle, s.detail_html, s.service_json, s.points_zone,
                        s.is_new, s.is_hot, s.sold_count + s.fake_sold_count sold_count,
@@ -122,9 +136,19 @@ public class MiniCatalogService {
         if (skus.isEmpty()) {
             throw new ApiException(404, "商品不存在");
         }
+        Long memberId = MemberContext.optional();
+        boolean offered = false;
+        for (Map<String, Object> sku : skus) {
+            sku.put("spuId", id);
+            shareOffers.apply(sku, memberId, inviterId);
+            if (Boolean.TRUE.equals(sku.get("shareOffer"))) {
+                offered = true;
+            }
+        }
         item.put("skus", skus);
         item.put("price", skus.get(0).get("price"));
         item.put("marketPrice", skus.get(0).get("marketPrice"));
+        item.put("shareOffer", offered);
         item.put("skuId", skus.get(0).get("id"));
         item.put("reviews", reviews(id));
         List<String> imageUrls = productImageUrls(id);
@@ -191,7 +215,9 @@ public class MiniCatalogService {
         if (rows.isEmpty() || rows.get(0) == null) {
             throw new ApiException(400, "规格不能购买");
         }
-        return rows.get(0);
+        Map<String, Object> sku = rows.get(0);
+        shareOffers.apply(sku, MemberContext.optional(), null);
+        return sku;
     }
 
     private List<Map<String, Object>> loadOnSale() {

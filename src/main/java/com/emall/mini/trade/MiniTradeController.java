@@ -144,7 +144,14 @@ public class MiniTradeController {
     @GetMapping("/api/c/orders/{id}")
     public ApiResponse<Map<String, Object>> order(@PathVariable long id) {
         List<Map<String, Object>> found = jdbc.query("""
-                SELECT id, order_no, order_status, payable_amount, created_at
+                SELECT id, order_no, order_status, fulfillment_mode, pickup_code, remark,
+                       goods_amount, full_reduction_amount, coupon_amount, discount_amount,
+                       point_discount_amount, freight_amount, payable_amount, paid_amount,
+                       created_at, paid_at,
+                       JSON_UNQUOTE(JSON_EXTRACT(consignee_snapshot_json, '$.name')) consignee_name,
+                       JSON_UNQUOTE(JSON_EXTRACT(consignee_snapshot_json, '$.mobile')) consignee_mobile,
+                       JSON_UNQUOTE(JSON_EXTRACT(consignee_snapshot_json, '$.address')) consignee_address,
+                       JSON_UNQUOTE(JSON_EXTRACT(consignee_snapshot_json, '$.pickup')) pickup_text
                 FROM sales_order
                 WHERE id = ? AND member_id = ?
                 """, (rs, row) -> {
@@ -154,9 +161,35 @@ public class MiniTradeController {
             String status = rs.getString("order_status");
             order.put("status", status);
             order.put("statusName", statusName(status));
-            order.put("amount", rs.getBigDecimal("payable_amount"));
-            String created = String.valueOf(rs.getTimestamp("created_at"));
-            order.put("createdAt", created.length() >= 19 ? created.substring(0, 19) : created);
+            String mode = rs.getString("fulfillment_mode");
+            order.put("fulfillmentMode", mode == null ? "" : mode);
+            order.put("fulfillmentName", "SELF_PICKUP".equals(mode) ? "到店自提" : "配送到家");
+            order.put("pickupCode", text(rs.getString("pickup_code")));
+            order.put("consigneeName", text(rs.getString("consignee_name")));
+            order.put("consigneeMobile", text(rs.getString("consignee_mobile")));
+            order.put("consigneeAddress", text(rs.getString("consignee_address")));
+            order.put("pickupText", text(rs.getString("pickup_text")));
+            order.put("remark", text(rs.getString("remark")));
+            BigDecimal goodsAmount = money(rs.getBigDecimal("goods_amount"));
+            BigDecimal fullReduction = money(rs.getBigDecimal("full_reduction_amount"));
+            BigDecimal coupon = money(rs.getBigDecimal("coupon_amount"));
+            BigDecimal discount = money(rs.getBigDecimal("discount_amount"));
+            BigDecimal activity = discount.subtract(fullReduction).subtract(coupon);
+            if (activity.signum() < 0) {
+                activity = BigDecimal.ZERO;
+            }
+            order.put("goodsAmount", goodsAmount);
+            order.put("fullReductionAmount", fullReduction);
+            order.put("couponAmount", coupon);
+            order.put("activityAmount", activity.setScale(2, RoundingMode.HALF_UP));
+            order.put("discountAmount", discount);
+            order.put("pointDiscountAmount", money(rs.getBigDecimal("point_discount_amount")));
+            order.put("freightAmount", money(rs.getBigDecimal("freight_amount")));
+            order.put("amount", money(rs.getBigDecimal("payable_amount")));
+            order.put("payableAmount", money(rs.getBigDecimal("payable_amount")));
+            order.put("paidAmount", money(rs.getBigDecimal("paid_amount")));
+            order.put("createdAt", clock(rs.getTimestamp("created_at")));
+            order.put("paidAt", clock(rs.getTimestamp("paid_at")));
             return order;
         }, id, MemberContext.id());
         if (found.isEmpty()) {
@@ -557,6 +590,29 @@ public class MiniTradeController {
         return String.valueOf(value == null ? "" : value).replace("\\", "\\\\").replace("\"", "\\\"");
     }
 
+    private static String text(String value) {
+        if (value == null) {
+            return "";
+        }
+        String text = value.trim();
+        if (text.isEmpty() || "null".equalsIgnoreCase(text)) {
+            return "";
+        }
+        return text;
+    }
+
+    private static BigDecimal money(BigDecimal value) {
+        return (value == null ? BigDecimal.ZERO : value).setScale(2, RoundingMode.HALF_UP);
+    }
+
+    private static String clock(java.sql.Timestamp value) {
+        if (value == null) {
+            return "";
+        }
+        String text = String.valueOf(value);
+        return text.length() >= 19 ? text.substring(0, 19) : text;
+    }
+
     private void attachGoods(List<Map<String, Object>> orders) {
         if (orders.isEmpty()) {
             return;
@@ -601,7 +657,8 @@ public class MiniTradeController {
 
     private List<Map<String, Object>> orderGoods(long orderId) {
         return jdbc.query("""
-                SELECT i.spu_id, i.sku_id, i.product_name_snapshot, i.quantity, i.item_amount,
+                SELECT i.spu_id, i.sku_id, i.product_name_snapshot, i.quantity, i.sale_price, i.item_amount,
+                       JSON_UNQUOTE(JSON_EXTRACT(i.spec_snapshot_json, '$.name')) spec_name,
                        COALESCE(
                          NULLIF(i.image_url_snapshot, ''),
                          NULLIF(k.main_image_url, ''),
@@ -618,9 +675,11 @@ public class MiniTradeController {
             item.put("spuId", rs.getLong("spu_id"));
             item.put("skuId", rs.getLong("sku_id"));
             item.put("name", rs.getString("product_name_snapshot"));
+            item.put("spec", text(rs.getString("spec_name")));
             item.put("imageUrl", rs.getString("image_url") == null ? "" : rs.getString("image_url"));
             item.put("quantity", rs.getInt("quantity"));
-            item.put("amount", rs.getBigDecimal("item_amount"));
+            item.put("price", money(rs.getBigDecimal("sale_price")));
+            item.put("amount", money(rs.getBigDecimal("item_amount")));
             return item;
         }, orderId);
     }

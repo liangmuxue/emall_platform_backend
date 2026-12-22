@@ -51,14 +51,17 @@ public class HomeSectionService {
         return rows;
     }
 
-    public List<String> visibleKeys() {
-        List<String> keys = new ArrayList<>();
+    public List<Map<String, Object>> visible() {
+        List<Map<String, Object>> rows = new ArrayList<>();
         for (Map<String, Object> row : all()) {
             if (!Boolean.TRUE.equals(row.get("hidden"))) {
-                keys.add(String.valueOf(row.get("key")));
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("key", row.get("key"));
+                item.put("title", row.get("title"));
+                rows.add(item);
             }
         }
-        return keys;
+        return rows;
     }
 
     @Transactional
@@ -72,11 +75,13 @@ public class HomeSectionService {
             if (!known(key) || !seen.add(key)) {
                 throw new ApiException(400, "首页板块不正确");
             }
+            titleOf(section);
         }
         int sort = 1;
         for (SectionBody section : sections) {
             jdbc.update(
-                    "UPDATE home_section SET sort_no = ?, hidden = ? WHERE section_key = ?",
+                    "UPDATE home_section SET title = ?, sort_no = ?, hidden = ? WHERE section_key = ?",
+                    titleOf(section),
                     sort,
                     Boolean.TRUE.equals(section.hidden()) ? 1 : 0,
                     section.key().trim()
@@ -84,6 +89,14 @@ public class HomeSectionService {
             sort += 1;
         }
         return all();
+    }
+
+    private static String titleOf(SectionBody section) {
+        String title = section == null || section.title() == null ? "" : section.title().trim();
+        if (title.isEmpty() || title.length() > 40) {
+            throw new ApiException(400, "板块标题请填写 1 到 40 个字");
+        }
+        return title;
     }
 
     private static boolean known(String key) {
@@ -113,6 +126,6 @@ public class HomeSectionService {
     record Section(String key, String title) {
     }
 
-    public record SectionBody(String key, Boolean hidden) {
+    public record SectionBody(String key, String title, Boolean hidden) {
     }
 }

@@ -35,7 +35,7 @@ public class MiniCatalogController {
         data.put("featured", catalog.featured());
         data.put("recommended", catalog.recommended());
         data.put("hot", catalog.hot());
-        data.put("sections", sections.visibleKeys());
+        data.put("sections", sections.visible());
         data.put("pendingMedicine", pendingMedicine());
         data.put("profileSaved", profileSaved());
         return ApiResponse.ok(data);

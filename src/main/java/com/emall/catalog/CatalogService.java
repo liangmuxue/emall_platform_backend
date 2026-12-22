@@ -485,9 +485,9 @@ public class CatalogService {
         if (images.size() > 5) {
             throw new ApiException(400, "商品图片最多 5 张");
         }
-        List<SkuDraft> specs = normalizeSpecs(draft.skus(), draft.specImages() == null || draft.specImages());
+        List<SkuDraft> specs = normalizeSpecs(draft.skus(), true);
         String detail = sanitizeHtml(draft.detail());
-        String services = serviceJson(sanitizeHtml(draft.services()), draft.specImages() == null || draft.specImages());
+        String services = serviceJson(sanitizeHtml(draft.services()), true);
         String zone = draft.pointsZone() == null || draft.pointsZone().isBlank() ? null : draft.pointsZone().trim();
         int isNew = Boolean.TRUE.equals(draft.isNew()) ? 1 : 0;
         int isHot = Boolean.TRUE.equals(draft.isHot()) ? 1 : 0;
@@ -528,6 +528,13 @@ public class CatalogService {
         );
         if (imageCount == null || imageCount == 0) {
             throw new ApiException(400, "请至少上传 1 张商品主图");
+        }
+        Integer missingSpecImages = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM product_sku
+                WHERE spu_id = ? AND (main_image_url IS NULL OR TRIM(main_image_url) = '')
+                """, Integer.class, id);
+        if (missingSpecImages != null && missingSpecImages > 0) {
+            throw new ApiException(400, "请为每个规格上传图片");
         }
         jdbc.update(
                 "UPDATE product_spu SET sales_status = 'PENDING', audit_remark = NULL WHERE id = ? AND shop_id = ?",
@@ -1091,6 +1098,10 @@ public class CatalogService {
                 throw new ApiException(400, "同一父规格下不能重复：" + name);
             }
             String image = keepImages ? spec.imageUrl() : "";
+            if (image == null || image.isBlank()) {
+                throw new ApiException(400, "规格“" + name + "”请上传图片");
+            }
+            image = image.trim();
             if (parentKeys.contains(spec.key())) {
                 ready.add(new SkuDraft(spec.key(), parent, name, null, null, null, null, image, null));
                 row++;

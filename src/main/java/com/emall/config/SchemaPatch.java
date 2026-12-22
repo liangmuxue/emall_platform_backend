@@ -152,6 +152,39 @@ public class SchemaPatch implements ApplicationRunner {
             );
             log.info("added index point_ledger.idx_point_bucket_expire");
         }
+        homeSections();
+    }
+
+    private void homeSections() {
+        if (!tableExists("home_section")) {
+            jdbc.update("""
+                    CREATE TABLE home_section (
+                      section_key VARCHAR(32) PRIMARY KEY,
+                      title VARCHAR(40) NOT NULL,
+                      sort_no INT NOT NULL,
+                      hidden TINYINT(1) NOT NULL DEFAULT 0,
+                      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+                    ) ENGINE=InnoDB COMMENT='小程序首页板块。第一块健康建议固定，这里只排其余板块'
+                    """);
+            log.info("created table home_section");
+        }
+        String[][] defaults = {
+                {"tasks", "今日健康任务", "1"},
+                {"featured", "新品与爆品", "2"},
+                {"recommended", "营养好物推荐", "3"},
+                {"science", "科普视频", "4"},
+                {"hot", "热卖榜单", "5"},
+                {"advisor", "健康顾问", "6"},
+                {"topic", "本周选购专题", "7"},
+                {"notices", "健康咨询", "8"}
+        };
+        for (String[] row : defaults) {
+            jdbc.update("""
+                    INSERT INTO home_section (section_key, title, sort_no, hidden)
+                    SELECT ?, ?, ?, 0 FROM DUAL
+                    WHERE NOT EXISTS (SELECT 1 FROM home_section WHERE section_key = ?)
+                    """, row[0], row[1], Integer.parseInt(row[2]), row[0]);
+        }
     }
 
     private void reviewReplies() {

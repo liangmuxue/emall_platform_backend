@@ -7,6 +7,7 @@ import java.util.Map;
 import com.emall.api.ApiException;
 import com.emall.api.ApiResponse;
 import com.emall.mini.auth.MemberContext;
+import com.emall.web.HomeSectionService;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -19,10 +20,12 @@ import org.springframework.web.bind.annotation.RestController;
 public class MiniCatalogController {
 
     private final MiniCatalogService catalog;
+    private final HomeSectionService sections;
     private final JdbcTemplate jdbc;
 
-    public MiniCatalogController(MiniCatalogService catalog, JdbcTemplate jdbc) {
+    public MiniCatalogController(MiniCatalogService catalog, HomeSectionService sections, JdbcTemplate jdbc) {
         this.catalog = catalog;
+        this.sections = sections;
         this.jdbc = jdbc;
     }
 
@@ -32,6 +35,7 @@ public class MiniCatalogController {
         data.put("featured", catalog.featured());
         data.put("recommended", catalog.recommended());
         data.put("hot", catalog.hot());
+        data.put("sections", sections.visibleKeys());
         data.put("pendingMedicine", pendingMedicine());
         data.put("profileSaved", profileSaved());
         return ApiResponse.ok(data);

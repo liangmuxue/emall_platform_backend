@@ -61,18 +61,40 @@ public class HomeBannerService {
             if (!known(key) || !seen.add(key)) {
                 throw new ApiException(400, "首页横幅不正确");
             }
+            imageUrlOf(banner);
             linkTypeOf(banner);
             linkUrlOf(banner);
         }
         for (BannerBody banner : banners) {
             jdbc.update(
-                    "UPDATE home_banner SET link_type = ?, link_url = ? WHERE banner_key = ?",
+                    "UPDATE home_banner SET image_url = ?, link_type = ?, link_url = ? WHERE banner_key = ?",
+                    imageUrlOf(banner),
                     linkTypeOf(banner),
                     linkUrlOf(banner),
                     banner.key().trim()
             );
         }
         return all();
+    }
+
+    private static String imageUrlOf(BannerBody banner) {
+        String url = banner == null || banner.picture() == null ? "" : banner.picture().trim();
+        if (url.isEmpty() || url.length() > 255 || url.contains(" ")) {
+            throw new ApiException(400, "请上传横幅图片");
+        }
+        if (url.startsWith("/assets/") || url.startsWith("/files/")) {
+            return url;
+        }
+        try {
+            URI uri = URI.create(url);
+            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase();
+            if ((!"https".equals(scheme) && !"http".equals(scheme)) || uri.getHost() == null || uri.getHost().isBlank()) {
+                throw new ApiException(400, "请上传横幅图片");
+            }
+        } catch (IllegalArgumentException exception) {
+            throw new ApiException(400, "请上传横幅图片");
+        }
+        return url;
     }
 
     private static String linkTypeOf(BannerBody banner) {
@@ -171,6 +193,6 @@ public class HomeBannerService {
     ) {
     }
 
-    public record BannerBody(String key, String linkType, String linkUrl) {
+    public record BannerBody(String key, String picture, String linkType, String linkUrl) {
     }
 }

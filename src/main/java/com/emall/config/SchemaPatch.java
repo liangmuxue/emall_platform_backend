@@ -157,23 +157,24 @@ public class SchemaPatch implements ApplicationRunner {
     }
 
     private void homeBanners() {
-        if (!tableExists("home_banner")) {
-            jdbc.update("""
-                    CREATE TABLE home_banner (
-                      banner_key VARCHAR(32) PRIMARY KEY,
-                      title VARCHAR(40) NOT NULL,
-                      subtitle VARCHAR(80) NOT NULL,
-                      action_text VARCHAR(20) NOT NULL,
-                      image_url VARCHAR(255) NOT NULL,
-                      visual VARCHAR(20) NOT NULL,
-                      link_type VARCHAR(10) NOT NULL,
-                      link_url VARCHAR(500) NOT NULL,
-                      sort_no INT NOT NULL,
-                      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
-                    ) ENGINE=InnoDB COMMENT='小程序首页顶部三块横幅的跳转'
-                    """);
-            log.info("created table home_banner");
+        if (tableExists("home_banner")) {
+            return;
         }
+        jdbc.update("""
+                CREATE TABLE home_banner (
+                  banner_key VARCHAR(32) PRIMARY KEY,
+                  title VARCHAR(40) NOT NULL,
+                  subtitle VARCHAR(80) NOT NULL,
+                  action_text VARCHAR(20) NOT NULL,
+                  image_url VARCHAR(255) NOT NULL,
+                  visual VARCHAR(20) NOT NULL,
+                  link_type VARCHAR(10) NOT NULL,
+                  link_url VARCHAR(500) NOT NULL,
+                  sort_no INT NOT NULL,
+                  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+                ) ENGINE=InnoDB COMMENT='小程序首页横幅'
+                """);
+        log.info("created table home_banner");
         String[][] defaults = {
                 {"welcome", "今天也要\n好好照顾自己", "先看看今天的健康建议和待办。", "查看建议", "/assets/advice-leaf.jpg", "welcome", "MINI", "/pages/consultant/consultant", "1"},
                 {"advisor", "先让健康顾问认识您", "补充血压、血糖等信息，建议会更贴心。", "完善健康数据", "/assets/advice-advisor.jpg", "advisor", "MINI", "/pages/consultant/consultant", "2"},
@@ -182,9 +183,8 @@ public class SchemaPatch implements ApplicationRunner {
         for (String[] row : defaults) {
             jdbc.update("""
                     INSERT INTO home_banner (banner_key, title, subtitle, action_text, image_url, visual, link_type, link_url, sort_no)
-                    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? FROM DUAL
-                    WHERE NOT EXISTS (SELECT 1 FROM home_banner WHERE banner_key = ?)
-                    """, row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], Integer.parseInt(row[8]), row[0]);
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], Integer.parseInt(row[8]));
         }
     }
 

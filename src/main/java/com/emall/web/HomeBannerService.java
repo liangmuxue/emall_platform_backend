@@ -7,6 +7,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import java.util.regex.Pattern;
 
 import com.emall.api.ApiException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -16,11 +18,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class HomeBannerService {
 
-    static final List<Banner> DEFAULTS = List.of(
-            new Banner("welcome", "今天也要\n好好照顾自己", "先看看今天的健康建议和待办。", "查看建议", "/assets/advice-leaf.jpg", "welcome", "MINI", "/pages/consultant/consultant"),
-            new Banner("advisor", "先让健康顾问认识您", "补充血压、血糖等信息，建议会更贴心。", "完善健康数据", "/assets/advice-advisor.jpg", "advisor", "MINI", "/pages/consultant/consultant"),
-            new Banner("health", "把健康变化记下来", "记录血压等指标，方便以后回看。", "记录健康数据", "/assets/advice-health.jpg", "health", "MINI", "/pages/health/health")
-    );
+    static final int MAX_BANNERS = 10;
+    private static final Pattern KEY = Pattern.compile("^[A-Za-z0-9_-]{1,32}$");
 
     private final JdbcTemplate jdbc;
 
@@ -44,35 +43,65 @@ public class HomeBannerService {
                 rs.getString("link_url"),
                 rs.getInt("sort_no")
         ));
-        if (rows.isEmpty()) {
-            return defaults();
-        }
         return rows;
     }
 
     @Transactional
     public List<Map<String, Object>> save(List<BannerBody> banners) {
-        if (banners == null || banners.size() != DEFAULTS.size()) {
-            throw new ApiException(400, "请提交全部首页横幅");
+        if (banners == null || banners.isEmpty() || banners.size() > MAX_BANNERS) {
+            throw new ApiException(400, "首页横幅请保留 1 到 10 张");
         }
+        List<String> keys = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
         for (BannerBody banner : banners) {
-            String key = banner == null || banner.key() == null ? "" : banner.key().trim();
-            if (!known(key) || !seen.add(key)) {
+            String key = keyOf(banner);
+            if (!seen.add(key)) {
                 throw new ApiException(400, "首页横幅不正确");
             }
             imageUrlOf(banner);
             linkTypeOf(banner);
             linkUrlOf(banner);
+            keys.add(key);
         }
-        for (BannerBody banner : banners) {
-            jdbc.update(
-                    "UPDATE home_banner SET image_url = ?, link_type = ?, link_url = ? WHERE banner_key = ?",
-                    imageUrlOf(banner),
-                    linkTypeOf(banner),
-                    linkUrlOf(banner),
-                    banner.key().trim()
+        jdbc.update(
+                "DELETE FROM home_banner WHERE banner_key NOT IN (" + placeholders(keys.size()) + ")",
+                keys.toArray()
+        );
+        int sort = 1;
+        for (int index = 0; index < banners.size(); index++) {
+            BannerBody banner = banners.get(index);
+            String key = keys.get(index);
+            Integer exists = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM home_banner WHERE banner_key = ?",
+                    Integer.class,
+                    key
             );
+            if (exists != null && exists > 0) {
+                jdbc.update(
+                        "UPDATE home_banner SET image_url = ?, link_type = ?, link_url = ?, sort_no = ? WHERE banner_key = ?",
+                        imageUrlOf(banner),
+                        linkTypeOf(banner),
+                        linkUrlOf(banner),
+                        sort,
+                        key
+                );
+            } else {
+                jdbc.update("""
+                        INSERT INTO home_banner (banner_key, title, subtitle, action_text, image_url, visual, link_type, link_url, sort_no)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        key,
+                        "横幅",
+                        "",
+                        "",
+                        imageUrlOf(banner),
+                        "welcome",
+                        linkTypeOf(banner),
+                        linkUrlOf(banner),
+                        sort
+                );
+            }
+            sort += 1;
         }
         return all();
     }
@@ -128,33 +157,19 @@ public class HomeBannerService {
         return url;
     }
 
-    private static boolean known(String key) {
-        for (Banner banner : DEFAULTS) {
-            if (banner.key().equals(key)) {
-                return true;
-            }
+    private static String keyOf(BannerBody banner) {
+        String key = banner == null || banner.key() == null ? "" : banner.key().trim();
+        if (key.isEmpty()) {
+            return UUID.randomUUID().toString().replace("-", "");
         }
-        return false;
+        if (!KEY.matcher(key).matches()) {
+            throw new ApiException(400, "首页横幅不正确");
+        }
+        return key;
     }
 
-    private static List<Map<String, Object>> defaults() {
-        List<Map<String, Object>> rows = new ArrayList<>();
-        int sort = 1;
-        for (Banner banner : DEFAULTS) {
-            rows.add(item(
-                    banner.key(),
-                    banner.title(),
-                    banner.subtitle(),
-                    banner.action(),
-                    banner.imageUrl(),
-                    banner.visual(),
-                    banner.linkType(),
-                    banner.linkUrl(),
-                    sort
-            ));
-            sort += 1;
-        }
-        return rows;
+    private static String placeholders(int count) {
+        return String.join(",", java.util.Collections.nCopies(count, "?"));
     }
 
     private static Map<String, Object> item(
@@ -179,18 +194,6 @@ public class HomeBannerService {
         item.put("linkUrl", linkUrl);
         item.put("sortNo", sortNo);
         return item;
-    }
-
-    record Banner(
-            String key,
-            String title,
-            String subtitle,
-            String action,
-            String imageUrl,
-            String visual,
-            String linkType,
-            String linkUrl
-    ) {
     }
 
     public record BannerBody(String key, String picture, String linkType, String linkUrl) {

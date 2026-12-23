@@ -82,6 +82,7 @@ public final class AccessCatalog {
             new Prefix("/contents", "rules"),
             new Prefix("/content-files", "rules"),
             new Prefix("/home-sections", "rules"),
+            new Prefix("/home-banners", "rules"),
             new Prefix("/reviews", "audits"),
             new Prefix("/tickets", "service")
     );

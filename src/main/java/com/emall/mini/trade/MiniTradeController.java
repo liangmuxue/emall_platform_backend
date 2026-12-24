@@ -32,6 +32,7 @@ public class MiniTradeController {
     private final MarketingService marketing;
     private final OrderPaymentService payments;
     private final UnpaidOrderCloser unpaidOrders;
+    private final AutoReceiveService autoReceive;
     private final AfterSaleService afterSale;
     private final JdbcTemplate jdbc;
 
@@ -42,6 +43,7 @@ public class MiniTradeController {
             MarketingService marketing,
             OrderPaymentService payments,
             UnpaidOrderCloser unpaidOrders,
+            AutoReceiveService autoReceive,
             AfterSaleService afterSale,
             JdbcTemplate jdbc
     ) {
@@ -51,6 +53,7 @@ public class MiniTradeController {
         this.marketing = marketing;
         this.payments = payments;
         this.unpaidOrders = unpaidOrders;
+        this.autoReceive = autoReceive;
         this.afterSale = afterSale;
         this.jdbc = jdbc;
     }
@@ -85,10 +88,12 @@ public class MiniTradeController {
     @GetMapping("/api/c/orders")
     public ApiResponse<List<Map<String, Object>>> orders() {
         unpaidOrders.closeExpired();
+        autoReceive.confirmDue();
         afterSale.syncMemberRefunds(MemberContext.id());
         List<Map<String, Object>> orders = jdbc.query("""
                 SELECT o.id, o.order_no, o.order_status, o.payable_amount, o.fulfillment_mode, o.pickup_code, o.created_at,
                        TIMESTAMPDIFF(SECOND, NOW(), DATE_ADD(o.created_at, INTERVAL 15 MINUTE)) pay_left_seconds,
+                       TIMESTAMPDIFF(SECOND, NOW(), DATE_ADD(o.shipped_at, INTERVAL 10 DAY)) receive_left_seconds,
                        (SELECT product_name_snapshot FROM sales_order_item WHERE order_id = o.id ORDER BY id LIMIT 1) product_name,
                        (SELECT SUM(quantity) FROM sales_order_item WHERE order_id = o.id) quantity,
                        (SELECT COALESCE(SUM(quantity - refund_qty), 0) FROM sales_order_item WHERE order_id = o.id) left_qty,
@@ -131,6 +136,14 @@ public class MiniTradeController {
             if ("PENDING_PAY".equals(status)) {
                 item.put("payLeftSeconds", rs.getInt("pay_left_seconds"));
             }
+            if (openAfterSale == 0
+                    && "EXPRESS".equals(rs.getString("fulfillment_mode"))
+                    && ("SHIPPING".equals(status) || "WAIT_RECEIVE".equals(status))) {
+                int receiveLeft = rs.getInt("receive_left_seconds");
+                if (!rs.wasNull() && receiveLeft > 0) {
+                    item.put("receiveLeftSeconds", receiveLeft);
+                }
+            }
             item.put("canReview", rs.getInt("can_review") == 1);
             item.put("canRefund", refundable && openAfterSale == 0 && leftQty > 0);
             item.put("afterSaleOpen", openAfterSale > 0);
@@ -143,11 +156,16 @@ public class MiniTradeController {
 
     @GetMapping("/api/c/orders/{id}")
     public ApiResponse<Map<String, Object>> order(@PathVariable long id) {
+        autoReceive.confirmDue();
         List<Map<String, Object>> found = jdbc.query("""
                 SELECT id, order_no, order_status, fulfillment_mode, pickup_code, remark,
                        goods_amount, full_reduction_amount, coupon_amount, discount_amount,
                        point_discount_amount, freight_amount, payable_amount, paid_amount,
-                       created_at, paid_at,
+                       created_at, paid_at, shipped_at,
+                       TIMESTAMPDIFF(SECOND, NOW(), DATE_ADD(shipped_at, INTERVAL 10 DAY)) receive_left_seconds,
+                       (SELECT COUNT(*) FROM after_sale a
+                         WHERE a.order_id = sales_order.id
+                           AND a.status IN ('PENDING_MERCHANT', 'WAIT_RETURN', 'ARBITRATING', 'REFUNDING')) open_after_sale,
                        JSON_UNQUOTE(JSON_EXTRACT(consignee_snapshot_json, '$.name')) consignee_name,
                        JSON_UNQUOTE(JSON_EXTRACT(consignee_snapshot_json, '$.mobile')) consignee_mobile,
                        JSON_UNQUOTE(JSON_EXTRACT(consignee_snapshot_json, '$.address')) consignee_address,
@@ -190,6 +208,16 @@ public class MiniTradeController {
             order.put("paidAmount", money(rs.getBigDecimal("paid_amount")));
             order.put("createdAt", clock(rs.getTimestamp("created_at")));
             order.put("paidAt", clock(rs.getTimestamp("paid_at")));
+            int openAfterSale = rs.getInt("open_after_sale");
+            order.put("afterSaleOpen", openAfterSale > 0);
+            if (openAfterSale == 0
+                    && "EXPRESS".equals(mode)
+                    && ("SHIPPING".equals(status) || "WAIT_RECEIVE".equals(status))) {
+                int receiveLeft = rs.getInt("receive_left_seconds");
+                if (!rs.wasNull() && receiveLeft > 0) {
+                    order.put("receiveLeftSeconds", receiveLeft);
+                }
+            }
             return order;
         }, id, MemberContext.id());
         if (found.isEmpty()) {

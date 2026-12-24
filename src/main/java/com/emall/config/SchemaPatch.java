@@ -154,6 +154,37 @@ public class SchemaPatch implements ApplicationRunner {
         }
         homeSections();
         homeBanners();
+        afterSaleReasons();
+    }
+
+    private void afterSaleReasons() {
+        if (!tableExists("after_sale_reason")) {
+            jdbc.update("""
+                    CREATE TABLE after_sale_reason (
+                      id BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+                      reason_text VARCHAR(40) NOT NULL,
+                      sort_no INT NOT NULL,
+                      enabled TINYINT(1) NOT NULL DEFAULT 1,
+                      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                      INDEX idx_after_sale_reason_sort (enabled, sort_no, id)
+                    ) ENGINE=InnoDB COMMENT='平台维护的售后申请原因'
+                    """);
+            log.info("created table after_sale_reason");
+        }
+        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM after_sale_reason", Integer.class);
+        if (count != null && count > 0) {
+            return;
+        }
+        String[] defaults = {"不想要了", "商品有质量问题", "发错货或少件", "商品与描述不符", "其他"};
+        for (int index = 0; index < defaults.length; index++) {
+            jdbc.update(
+                    "INSERT INTO after_sale_reason (reason_text, sort_no, enabled) VALUES (?, ?, 1)",
+                    defaults[index],
+                    index + 1
+            );
+        }
+        log.info("seeded default after_sale_reason rows");
     }
 
     private void homeBanners() {

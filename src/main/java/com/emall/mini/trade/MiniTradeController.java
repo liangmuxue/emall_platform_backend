@@ -34,6 +34,7 @@ public class MiniTradeController {
     private final UnpaidOrderCloser unpaidOrders;
     private final AutoReceiveService autoReceive;
     private final AfterSaleService afterSale;
+    private final com.emall.trade.AfterSaleReasonService afterSaleReasons;
     private final JdbcTemplate jdbc;
 
     public MiniTradeController(
@@ -45,6 +46,7 @@ public class MiniTradeController {
             UnpaidOrderCloser unpaidOrders,
             AutoReceiveService autoReceive,
             AfterSaleService afterSale,
+            com.emall.trade.AfterSaleReasonService afterSaleReasons,
             JdbcTemplate jdbc
     ) {
         this.cart = cart;
@@ -55,6 +57,7 @@ public class MiniTradeController {
         this.unpaidOrders = unpaidOrders;
         this.autoReceive = autoReceive;
         this.afterSale = afterSale;
+        this.afterSaleReasons = afterSaleReasons;
         this.jdbc = jdbc;
     }
 
@@ -270,7 +273,17 @@ public class MiniTradeController {
 
     @PostMapping("/api/c/orders/{id}/refund")
     public ApiResponse<Map<String, Object>> refund(@PathVariable long id, @RequestBody(required = false) ApplyBody body) {
-        return ApiResponse.ok(afterSale.apply(MemberContext.id(), id, body == null ? null : body.type()));
+        return ApiResponse.ok(afterSale.apply(
+                MemberContext.id(),
+                id,
+                body == null ? null : body.type(),
+                body == null ? null : body.reasonId()
+        ));
+    }
+
+    @GetMapping("/api/c/after-sale-reasons")
+    public ApiResponse<java.util.List<Map<String, Object>>> afterSaleReasons() {
+        return ApiResponse.ok(afterSaleReasons.enabledList());
     }
 
     @PostMapping("/api/c/orders/preview")
@@ -764,7 +777,7 @@ public class MiniTradeController {
         };
     }
 
-    public record ApplyBody(String type) {
+    public record ApplyBody(String type, Long reasonId) {
     }
 
     public record CartBody(Long skuId, Integer quantity, Boolean selected) {

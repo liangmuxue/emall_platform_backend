@@ -37,6 +37,7 @@ public class AfterSaleService {
     private final CatalogService catalog;
     private final MarketingService marketing;
     private final WechatPayClient wechat;
+    private final AfterSaleReasonService reasons;
     private final TransactionTemplate transactions;
 
     public AfterSaleService(
@@ -44,12 +45,14 @@ public class AfterSaleService {
             CatalogService catalog,
             MarketingService marketing,
             WechatPayClient wechat,
+            AfterSaleReasonService reasons,
             PlatformTransactionManager manager
     ) {
         this.jdbc = jdbc;
         this.catalog = catalog;
         this.marketing = marketing;
         this.wechat = wechat;
+        this.reasons = reasons;
         this.transactions = new TransactionTemplate(manager);
     }
 
@@ -202,7 +205,11 @@ public class AfterSaleService {
     }
 
     public Map<String, Object> apply(long memberId, long orderId, String type) {
-        Outcome outcome = transactions.execute(status -> openMemberCase(memberId, orderId, type));
+        return apply(memberId, orderId, type, null);
+    }
+
+    public Map<String, Object> apply(long memberId, long orderId, String type, Long reasonId) {
+        Outcome outcome = transactions.execute(status -> openMemberCase(memberId, orderId, type, reasonId));
         if (outcome == null) {
             throw new ApiException(500, "退款申请没有提交成功");
         }
@@ -242,7 +249,7 @@ public class AfterSaleService {
                 """, note, accountId, id);
     }
 
-    private Outcome openMemberCase(long memberId, long orderId, String requested) {
+    private Outcome openMemberCase(long memberId, long orderId, String requested, Long reasonId) {
         OrderRow order = lockOrder(memberId, orderId);
         if (!REFUNDABLE.contains(order.status())) {
             throw new ApiException(400, "这笔订单现在不能申请售后");
@@ -272,8 +279,9 @@ public class AfterSaleService {
         if (!refund) {
             amount = BigDecimal.ZERO;
         }
-        String note = applyNote(type);
-        long caseId = insertCase(order, memberId, type, reasonOf(type), note, amount);
+        String note = immediate ? applyNote(type) : reasons.enabledText(reasonId);
+        String reason = immediate ? reasonOf(type) : "CUSTOM";
+        long caseId = insertCase(order, memberId, type, reason, note, amount);
         split(caseId, lines, amount, base.signum() == 0 ? BigDecimal.ONE : base);
         if (immediate && refund) {
             stage(lockCase(caseId, "a.member_id = ?", memberId), true);
@@ -292,7 +300,7 @@ public class AfterSaleService {
             }
             return type;
         }
-        if ("RETURN_REFUND".equals(type) || SERVICE_TYPES.contains(type)) {
+        if ("RETURN_REFUND".equals(type) || "EXCHANGE".equals(type)) {
             return type;
         }
         throw new ApiException(400, "请选择售后类型");
@@ -953,9 +961,13 @@ public class AfterSaleService {
         item.put("no", rs.getString("after_sale_no"));
         item.put("type", type);
         item.put("typeName", typeName(type));
-        item.put("reasonCode", rs.getString("reason_code"));
-        item.put("reasonName", reasonName(rs.getString("reason_code")));
-        item.put("reasonText", rs.getString("reason_text"));
+        String reasonCode = rs.getString("reason_code");
+        String reasonText = rs.getString("reason_text");
+        item.put("reasonCode", reasonCode);
+        item.put("reasonName", "CUSTOM".equals(reasonCode) && reasonText != null && !reasonText.isBlank()
+                ? reasonText
+                : reasonName(reasonCode));
+        item.put("reasonText", "CUSTOM".equals(reasonCode) ? "" : reasonText);
         item.put("amount", money(rs.getBigDecimal("refund_amount")));
         item.put("status", status);
         item.put("statusName", statusName(status));
@@ -1057,6 +1069,7 @@ public class AfterSaleService {
             case "NOT_WANTED" -> "不想要了";
             case "QUALITY" -> "商品有问题";
             case "MISSING" -> "缺货少件";
+            case "CUSTOM" -> "";
             default -> "其他";
         };
     }

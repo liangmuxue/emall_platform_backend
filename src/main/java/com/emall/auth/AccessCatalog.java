@@ -77,6 +77,7 @@ public final class AccessCatalog {
             new Prefix("/products", "audits"),
             new Prefix("/activities", "campaigns"),
             new Prefix("/after-sales", "aftersales"),
+            new Prefix("/after-sale-reasons", "aftersales"),
             new Prefix("/settlements", "finance"),
             new Prefix("/members", "members"),
             new Prefix("/contents", "rules"),

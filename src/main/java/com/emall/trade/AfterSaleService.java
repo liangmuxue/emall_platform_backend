@@ -29,6 +29,8 @@ public class AfterSaleService {
     private static final Set<String> REFUNDABLE = Set.of("WAIT_SHIP", "SHIPPING", "WAIT_RECEIVE", "COMPLETED");
     private static final Set<String> PICKED = Set.of("WAIT_RECEIVE", "COMPLETED");
     private static final Set<String> REASONS = Set.of("NOT_WANTED", "QUALITY", "MISSING", "OTHER");
+    private static final Set<String> SERVICE_TYPES = Set.of("EXCHANGE", "REPAIR", "RESHIP", "PRICE_PROTECT");
+    private static final Set<String> RETURN_SERVICE = Set.of("EXCHANGE", "REPAIR");
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
     private final JdbcTemplate jdbc;
@@ -69,12 +71,17 @@ public class AfterSaleService {
             if (!"PENDING_MERCHANT".equals(row.status())) {
                 throw new ApiException(400, "这单售后已经处理过");
             }
-            if ("RETURN_REFUND".equals(row.type())) {
+            if ("RETURN_REFUND".equals(row.type()) || RETURN_SERVICE.contains(row.type())) {
                 jdbc.update("""
                         UPDATE after_sale
                         SET status = 'WAIT_RETURN', merchant_reply = ?, merchant_handled_by = ?, merchant_handled_at = NOW()
                         WHERE id = ?
                         """, note, accountId, id);
+                return false;
+            }
+            if (SERVICE_TYPES.contains(row.type())) {
+                markHandled(id, accountId, note);
+                closeService(row);
                 return false;
             }
             markHandled(id, accountId, note);
@@ -111,7 +118,11 @@ public class AfterSaleService {
         transactions.executeWithoutResult(status -> {
             CaseRow row = lockCase(id, "a.shop_id = ?", shopId);
             if (!"PENDING_MERCHANT".equals(row.status()) && !"WAIT_RETURN".equals(row.status())) {
-                throw new ApiException(400, "这单现在不能退款");
+                throw new ApiException(400, "这单现在不能处理");
+            }
+            if (SERVICE_TYPES.contains(row.type())) {
+                closeService(row);
+                return;
             }
             stage(row, restoreStock);
         });
@@ -149,6 +160,10 @@ public class AfterSaleService {
             if (!buyer) {
                 return false;
             }
+            if (SERVICE_TYPES.contains(row.type())) {
+                closeService(row);
+                return false;
+            }
             stage(row, "RETURN_REFUND".equals(row.type()) || !PICKED.contains(row.orderStatus()));
             return true;
         }));
@@ -183,7 +198,11 @@ public class AfterSaleService {
     }
 
     public Map<String, Object> apply(long memberId, long orderId) {
-        Outcome outcome = transactions.execute(status -> openMemberCase(memberId, orderId));
+        return apply(memberId, orderId, null);
+    }
+
+    public Map<String, Object> apply(long memberId, long orderId, String type) {
+        Outcome outcome = transactions.execute(status -> openMemberCase(memberId, orderId, type));
         if (outcome == null) {
             throw new ApiException(500, "退款申请没有提交成功");
         }
@@ -223,13 +242,13 @@ public class AfterSaleService {
                 """, note, accountId, id);
     }
 
-    private Outcome openMemberCase(long memberId, long orderId) {
+    private Outcome openMemberCase(long memberId, long orderId, String requested) {
         OrderRow order = lockOrder(memberId, orderId);
         if (!REFUNDABLE.contains(order.status())) {
-            throw new ApiException(400, "这笔订单现在不能退款");
+            throw new ApiException(400, "这笔订单现在不能申请售后");
         }
         if (!canApply(order)) {
-            throw new ApiException(400, "这单已经在退款处理中");
+            throw new ApiException(400, "这单已经在售后处理中");
         }
         List<ItemLine> requests = new ArrayList<>();
         for (ItemRow item : itemMap(order.id()).values()) {
@@ -248,14 +267,65 @@ public class AfterSaleService {
         for (RefundLine line : lines) {
             base = base.add(line.amount());
         }
-        String type = immediate ? "REFUND_ONLY" : "RETURN_REFUND";
-        String note = immediate ? "未发货，申请退款" : "申请退货，收回后请退款";
-        long caseId = insertCase(order, memberId, type, "NOT_WANTED", note, amount);
+        String type = chosenType(order.status(), requested, immediate);
+        boolean refund = "REFUND_ONLY".equals(type) || "RETURN_REFUND".equals(type);
+        if (!refund) {
+            amount = BigDecimal.ZERO;
+        }
+        String note = applyNote(type);
+        long caseId = insertCase(order, memberId, type, reasonOf(type), note, amount);
         split(caseId, lines, amount, base.signum() == 0 ? BigDecimal.ONE : base);
-        if (immediate) {
+        if (immediate && refund) {
             stage(lockCase(caseId, "a.member_id = ?", memberId), true);
         }
-        return new Outcome(caseId, immediate);
+        return new Outcome(caseId, immediate && refund);
+    }
+
+    private static String chosenType(String status, String requested, boolean immediate) {
+        String type = requested == null ? "" : requested.trim();
+        if (type.isEmpty()) {
+            return immediate ? "REFUND_ONLY" : "RETURN_REFUND";
+        }
+        if (immediate) {
+            if (!"REFUND_ONLY".equals(type)) {
+                throw new ApiException(400, "还没发货，只能申请仅退款");
+            }
+            return type;
+        }
+        if ("RETURN_REFUND".equals(type) || SERVICE_TYPES.contains(type)) {
+            return type;
+        }
+        throw new ApiException(400, "请选择售后类型");
+    }
+
+    private static String reasonOf(String type) {
+        return switch (type) {
+            case "EXCHANGE" -> "OTHER";
+            case "REPAIR" -> "QUALITY";
+            case "RESHIP" -> "MISSING";
+            case "PRICE_PROTECT" -> "OTHER";
+            default -> "NOT_WANTED";
+        };
+    }
+
+    private static String applyNote(String type) {
+        return switch (type) {
+            case "REFUND_ONLY" -> "未发货，申请退款";
+            case "RETURN_REFUND" -> "申请退货，收回后请退款";
+            case "EXCHANGE" -> "申请换货";
+            case "REPAIR" -> "申请维修";
+            case "RESHIP" -> "申请补寄";
+            case "PRICE_PROTECT" -> "申请价保";
+            default -> "申请售后";
+        };
+    }
+
+    private void closeService(CaseRow row) {
+        jdbc.update("""
+                UPDATE after_sale
+                SET status = 'CLOSED'
+                WHERE id = ? AND status <> 'CLOSED'
+                """, row.id());
     }
 
     private void stage(CaseRow row, boolean restoreStock) {
@@ -882,7 +952,7 @@ public class AfterSaleService {
         item.put("id", rs.getLong("id"));
         item.put("no", rs.getString("after_sale_no"));
         item.put("type", type);
-        item.put("typeName", "RETURN_REFUND".equals(type) ? "退货退款" : "仅退款");
+        item.put("typeName", typeName(type));
         item.put("reasonCode", rs.getString("reason_code"));
         item.put("reasonName", reasonName(rs.getString("reason_code")));
         item.put("reasonText", rs.getString("reason_text"));
@@ -988,6 +1058,17 @@ public class AfterSaleService {
             case "QUALITY" -> "商品有问题";
             case "MISSING" -> "缺货少件";
             default -> "其他";
+        };
+    }
+
+    private static String typeName(String type) {
+        return switch (type == null ? "" : type) {
+            case "RETURN_REFUND" -> "退货退款";
+            case "EXCHANGE" -> "换货";
+            case "REPAIR" -> "维修";
+            case "RESHIP" -> "补寄";
+            case "PRICE_PROTECT" -> "价保";
+            default -> "仅退款";
         };
     }
 

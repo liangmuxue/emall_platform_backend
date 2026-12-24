@@ -166,6 +166,7 @@ public class MiniTradeController {
                        (SELECT COUNT(*) FROM after_sale a
                          WHERE a.order_id = sales_order.id
                            AND a.status IN ('PENDING_MERCHANT', 'WAIT_RETURN', 'ARBITRATING', 'REFUNDING')) open_after_sale,
+                       (SELECT COALESCE(SUM(quantity - refund_qty), 0) FROM sales_order_item WHERE order_id = sales_order.id) left_qty,
                        JSON_UNQUOTE(JSON_EXTRACT(consignee_snapshot_json, '$.name')) consignee_name,
                        JSON_UNQUOTE(JSON_EXTRACT(consignee_snapshot_json, '$.mobile')) consignee_mobile,
                        JSON_UNQUOTE(JSON_EXTRACT(consignee_snapshot_json, '$.address')) consignee_address,
@@ -209,7 +210,13 @@ public class MiniTradeController {
             order.put("createdAt", clock(rs.getTimestamp("created_at")));
             order.put("paidAt", clock(rs.getTimestamp("paid_at")));
             int openAfterSale = rs.getInt("open_after_sale");
+            int leftQty = rs.getBigDecimal("left_qty") == null ? 0 : rs.getBigDecimal("left_qty").intValue();
+            boolean refundable = "WAIT_SHIP".equals(status)
+                    || "SHIPPING".equals(status)
+                    || "WAIT_RECEIVE".equals(status)
+                    || "COMPLETED".equals(status);
             order.put("afterSaleOpen", openAfterSale > 0);
+            order.put("canRefund", refundable && openAfterSale == 0 && leftQty > 0);
             if (openAfterSale == 0
                     && "EXPRESS".equals(mode)
                     && ("SHIPPING".equals(status) || "WAIT_RECEIVE".equals(status))) {
@@ -262,8 +269,8 @@ public class MiniTradeController {
     }
 
     @PostMapping("/api/c/orders/{id}/refund")
-    public ApiResponse<Map<String, Object>> refund(@PathVariable long id) {
-        return ApiResponse.ok(afterSale.apply(MemberContext.id(), id));
+    public ApiResponse<Map<String, Object>> refund(@PathVariable long id, @RequestBody(required = false) ApplyBody body) {
+        return ApiResponse.ok(afterSale.apply(MemberContext.id(), id, body == null ? null : body.type()));
     }
 
     @PostMapping("/api/c/orders/preview")
@@ -717,15 +724,30 @@ public class MiniTradeController {
             return "";
         }
         return switch (status) {
-            case "PENDING_MERCHANT" -> "REFUND_ONLY".equals(type)
-                    ? "退款还没完成，商家可以在售后里继续处理"
-                    : "已申请退货，等商家确认收回后再退款";
-            case "WAIT_RETURN" -> "请把货退回，商家确认收回后再退款";
+            case "PENDING_MERCHANT" -> pendingHint(type);
+            case "WAIT_RETURN" -> SERVICE_RETURN(type)
+                    ? "请把货退回，商家确认收回后继续处理"
+                    : "请把货退回，商家确认收回后再退款";
             case "REFUNDING" -> "退款处理中，钱正在退回微信";
             case "REJECTED" -> "商家未同意，可以重新申请";
             case "ARBITRATING" -> "平台正在处理";
             default -> "";
         };
+    }
+
+    private static String pendingHint(String type) {
+        return switch (type == null ? "" : type) {
+            case "REFUND_ONLY" -> "退款还没完成，商家可以在售后里继续处理";
+            case "EXCHANGE" -> "已申请换货，等商家处理";
+            case "REPAIR" -> "已申请维修，等商家处理";
+            case "RESHIP" -> "已申请补寄，等商家处理";
+            case "PRICE_PROTECT" -> "已申请价保，等商家处理";
+            default -> "已申请退货，等商家确认收回后再退款";
+        };
+    }
+
+    private static boolean SERVICE_RETURN(String type) {
+        return "EXCHANGE".equals(type) || "REPAIR".equals(type);
     }
 
     private static String statusName(String status) {
@@ -740,6 +762,9 @@ public class MiniTradeController {
             case "REFUNDED" -> "已退款";
             default -> status;
         };
+    }
+
+    public record ApplyBody(String type) {
     }
 
     public record CartBody(Long skuId, Integer quantity, Boolean selected) {

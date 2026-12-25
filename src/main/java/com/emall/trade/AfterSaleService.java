@@ -279,7 +279,7 @@ public class AfterSaleService {
         if (!refund) {
             amount = BigDecimal.ZERO;
         }
-        String note = immediate ? applyNote(type) : reasons.enabledText(reasonId);
+        String note = immediate ? applyNote(type) : reasons.enabledText(reasonId, type);
         String reason = immediate ? reasonOf(type) : "CUSTOM";
         long caseId = insertCase(order, memberId, type, reason, note, amount);
         split(caseId, lines, amount, base.signum() == 0 ? BigDecimal.ONE : base);

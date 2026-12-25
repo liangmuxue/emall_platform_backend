@@ -26,9 +26,12 @@ public class PlatformAfterSaleReasonController {
 
     @PutMapping("/api/platform/after-sale-reasons")
     public ApiResponse<List<Map<String, Object>>> save(@RequestBody SaveBody body) {
-        return ApiResponse.ok(reasons.save(body == null ? null : body.reasons()));
+        return ApiResponse.ok(reasons.save(
+                body == null ? null : body.type(),
+                body == null ? null : body.reasons()
+        ));
     }
 
-    public record SaveBody(List<AfterSaleReasonService.ReasonBody> reasons) {
+    public record SaveBody(String type, List<AfterSaleReasonService.ReasonBody> reasons) {
     }
 }
